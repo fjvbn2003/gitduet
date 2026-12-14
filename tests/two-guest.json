@@ -1,0 +1,41 @@
+{
+  "observed_at": "2026-12-14T17:44:03+00:00",
+  "guests": 2,
+  "source_sha256": "6bf830c8c523ce4708127bc1e363a1a8fe0233b64d3292967a8f71807e5a8a68",
+  "runtime": "git version 2.52.1",
+  "initial": {
+    "healthy": true,
+    "metrics": {
+      "different_refs": 0,
+      "missing_refs": 0,
+      "retained_refs": 0,
+      "source_refs": 3
+    },
+    "nodes": {
+      "a": true,
+      "b": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "gitduet"
+  },
+  "forward": {
+    "healthy": true,
+    "metrics": {
+      "different_refs": 0,
+      "missing_refs": 0,
+      "retained_refs": 0,
+      "source_refs": 3
+    },
+    "nodes": {
+      "a": true,
+      "b": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "gitduet"
+  },
+  "retag_blocked_without_partial_creation": true,
+  "truncated_bundle_blocked": true,
+  "https_pull_verified": true
+}

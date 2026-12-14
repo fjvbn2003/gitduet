@@ -1,0 +1,263 @@
+"""Use real Git objects and ref transactions in disposable directories."""
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parents[1] / "bin/gitduet"
+
+
+def git(repo, *args):
+    return subprocess.check_output(
+        ["git", "-C", str(repo), *map(str, args)],
+        text=True,
+        stderr=subprocess.PIPE,
+        env=dict(
+            os.environ,
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_AUTHOR_NAME="Test",
+            GIT_COMMITTER_NAME="Test",
+            GIT_AUTHOR_EMAIL="test@example.invalid",
+            GIT_COMMITTER_EMAIL="test@example.invalid",
+        ),
+    ).strip()
+
+
+def commit(repo, text):
+    (repo / "data").write_text(text)
+    git(repo, "add", "data")
+    git(repo, "commit", "-qm", text)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class Mirror(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.src = self.root / "Source A"
+        self.dst = self.root / "Standby B.git"
+        git(self.root, "init", "-q", "-b", "main", self.src)
+        git(self.root, "init", "-q", "-b", "main", "--bare", self.dst)
+        self.first = commit(self.src, "base")
+        git(self.src, "tag", "-a", "v1", "-m", "release")
+        git(self.src, "branch", "topic/한글")
+        self.bundle = self.root / "air gap.bundle"
+
+    def call(self, *args, rc=0, env=None):
+        p = subprocess.run(
+            [str(TOOL), *map(str, args)], capture_output=True, text=True, timeout=15, env=env
+        )
+        self.assertEqual(p.returncode, rc, (p.stdout, p.stderr))
+        self.assertNotIn("Traceback", p.stderr)
+        return p
+
+    def plan(self, rc=0, source=None):
+        return json.loads(self.call("plan", source or self.src, self.dst, "--json", rc=rc).stdout)
+
+    def apply(self, review=None, source=None, rc=0):
+        plan = review or self.plan(source=source)
+        return self.call("apply", source or self.src, self.dst, "--approve", plan["approval"], rc=rc)
+
+    def refs(self):
+        return git(self.dst, "for-each-ref", "--format=%(refname) %(objectname)")
+
+    def test_plan_is_read_only_apply_is_atomic_repeat_is_noop(self):
+        plan = self.plan()
+        self.assertEqual(self.refs(), "")
+        self.assertEqual(git(self.dst, "count-objects", "-v").splitlines()[0], "count: 0")
+        self.assertEqual(len(plan["create"]), 3)
+        self.assertEqual(len(plan["approval"]), 64)
+        self.assertEqual(plan, self.plan())
+        self.apply(plan)
+        self.assertEqual(git(self.dst, "rev-parse", "v1"), git(self.src, "rev-parse", "v1"))
+        self.assertEqual(git(self.dst, "show", "topic/한글:data"), "base")
+        self.assertEqual(self.plan()["create"], [])
+        self.apply()
+        self.call("verify", self.src, self.dst)
+        self.assertFalse((self.dst / "FETCH_HEAD").exists())
+
+    def test_fast_forward_and_changed_source_require_new_approval(self):
+        self.apply()
+        second = commit(self.src, "second")
+        plan = self.plan()
+        self.assertEqual(plan["advance"], ["refs/heads/main"])
+        commit(self.src, "third")
+        self.apply(plan, rc=1)
+        self.assertEqual(git(self.dst, "rev-parse", "main"), self.first)
+        self.apply()
+        self.assertEqual(git(self.dst, "rev-parse", "main~"), second)
+
+    def test_divergent_branch_blocks_other_creations(self):
+        self.apply()
+        commit(self.src, "old line")
+        self.apply()
+        git(self.src, "reset", "--quiet", "--hard", self.first)
+        commit(self.src, "new line")
+        git(self.src, "branch", "another")
+        old = self.refs()
+        report = self.plan(rc=1)
+        self.assertIn("refs/heads/main", report["blocked"])
+        self.apply(report, rc=1)
+        self.assertEqual(self.refs(), old)
+
+    def test_rewritten_tag_blocks_every_update(self):
+        self.apply()
+        old = self.refs()
+        commit(self.src, "changed")
+        git(self.src, "tag", "-f", "v1")
+        report = self.plan(rc=1)
+        self.assertEqual(report["blocked"], ["refs/tags/v1"])
+        self.apply(report, rc=1)
+        self.assertEqual(self.refs(), old)
+
+    def test_missing_source_ref_is_retained_and_reported(self):
+        self.apply()
+        git(self.src, "branch", "-D", "topic/한글")
+        plan = self.plan()
+        self.assertEqual(plan["retain"], ["refs/heads/topic/한글"])
+        self.apply(plan)
+        health = json.loads(self.call("check", self.src, self.dst, "--json", rc=1).stdout)
+        self.assertIn("retained_refs", health["reasons"])
+        self.assertEqual(health["metrics"]["retained_refs"], 1)
+        self.assertEqual(git(self.dst, "rev-parse", "topic/한글"), self.first)
+        self.call("verify", self.src, self.dst, rc=1)
+
+    def test_review_bound_to_both_endpoints_and_all_refs(self):
+        plan = self.plan()
+        other = self.root / "other.git"
+        git(self.root, "init", "--bare", "-q", other)
+        self.call("apply", self.src, other, "--approve", plan["approval"], rc=1)
+        self.apply()
+        commit(self.src, "next")
+        plan = self.plan()
+        git(self.dst, "branch", "local-only", "main")
+        self.apply(plan, rc=1)
+        self.assertEqual(git(self.dst, "rev-parse", "main"), self.first)
+
+    def test_no_ref_changed_when_transaction_cannot_lock_one_branch(self):
+        self.apply()
+        commit(self.src, "change one")
+        git(self.src, "branch", "added")
+        review = self.plan()
+        lock = self.dst / "refs/heads/main.lock"
+        lock.write_bytes(b"someone holds this")
+        before = self.refs()
+        self.apply(review, rc=1)
+        self.assertEqual(self.refs(), before)
+        self.assertEqual(lock.read_bytes(), b"someone holds this")
+
+    def test_target_must_be_dedicated_bare_and_distinct(self):
+        self.call("plan", self.src, self.src, rc=1)
+        self.apply()
+        self.call("plan", self.dst, self.dst, rc=1)
+        git(self.dst, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+        self.call("plan", self.src, self.dst, rc=1)
+
+    def test_rejects_shell_inputs_credentials_and_git_environment_injection(self):
+        bad = [
+            "-u",
+            "ext::sh -c echo",
+            "git://host/project",
+            "https://user:examplesecret@host/a",
+            "ssh://bad-host/path\ncmd",
+            "http://host/untrusted",
+        ]
+        for item in bad:
+            p = self.call("plan", "--", item, self.dst, rc=1)
+            self.assertNotIn("examplesecret", p.stderr)
+        hijack = dict(
+            os.environ,
+            GIT_DIR=str(self.src / ".git"),
+            GIT_WORK_TREE=str(self.src),
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="foo",
+            GIT_CONFIG_VALUE_0="bad",
+        )
+        self.call("plan", self.src, self.dst, env=hijack)
+        self.assertEqual(self.refs(), "")
+
+    def test_bundle_round_trip_and_corruption(self):
+        meta = json.loads(self.call("bundle", self.src, "--out", self.bundle, "--json").stdout)
+        old = self.bundle.read_bytes()
+        self.assertEqual(hashlib.sha256(old).hexdigest(), meta["sha256"])
+        self.assertEqual(self.bundle.stat().st_mode & 0o777, 0o600)
+        self.call("bundle", self.src, "--out", self.bundle, rc=1)
+        self.assertEqual(self.bundle.read_bytes(), old)
+        self.call("verify-bundle", self.bundle, "--expect-sha256", meta["sha256"])
+        self.call("verify-bundle", self.bundle, "--expect-sha256", "0" * 64, rc=1)
+        self.apply(source=self.bundle)
+        self.call("verify", self.src, self.dst)
+        self.bundle.write_bytes(old[:-8])
+        self.call("verify-bundle", self.bundle, rc=1)
+        self.call("plan", self.bundle, self.dst, rc=1)
+
+    def test_zero_source_branches_no_implicit_deletion(self):
+        self.apply()
+        other = self.root / "empty.git"
+        git(self.root, "init", "--bare", "-q", other)
+        self.call("plan", other, self.dst, rc=1)
+        self.assertEqual(git(self.dst, "rev-parse", "main"), self.first)
+
+    def test_check_contract_hides_names(self):
+        p = self.call("check", self.src, self.dst, "--json", rc=1)
+        info = json.loads(p.stdout)
+        self.assertEqual(info["metrics"]["missing_refs"], 3)
+        self.assertNotIn("topic", p.stdout)
+        self.assertNotIn(str(self.src), p.stdout)
+        self.apply()
+        result = self.call("check", self.src, self.dst, "--prometheus").stdout
+        self.assertIn("gitduet_healthy 1", result)
+        info = json.loads(self.call("check", self.root / "missing", self.dst, "--json", rc=1).stdout)
+        self.assertFalse(info["nodes"]["a"])
+        self.assertTrue(info["nodes"]["b"])
+
+    def test_does_not_import_other_ref_namespaces(self):
+        git(self.src, "update-ref", "refs/notes/private", self.first)
+        self.apply()
+        self.assertNotIn("refs/notes", self.refs())
+        self.assertIn("refs/heads/main", self.refs())
+
+    def test_target_with_detached_worktree_is_refused(self):
+        self.apply()
+        git(self.dst, "worktree", "add", "--detach", self.root / "work", "main")
+        self.call("plan", self.src, self.dst, rc=1)
+
+    def test_review_displays_old_and_new_commit_ids(self):
+        self.apply()
+        new = commit(self.src, "payment log")
+        plan = self.plan()
+        self.assertEqual(
+            plan["changes"],
+            [{"ref": "refs/heads/main", "current": self.first, "source": new, "action": "advance"}],
+        )
+        output = self.call("plan", self.src, self.dst).stdout
+        self.assertIn(self.first, output)
+        self.assertIn(new, output)
+
+    def test_directory_conflict_is_visible_in_the_plan(self):
+        self.apply()
+        git(self.src, "branch", "-D", "topic/한글")
+        git(self.src, "branch", "topic")
+        plan = self.plan(rc=1)
+        self.assertIn("refs/heads/topic", plan["blocked"])
+        self.assertNotIn("refs/heads/topic", plan["create"])
+
+    def test_target_is_not_a_repository_backup_directory(self):
+        self.call("bundle", self.src, "--out", self.src / ".git" / "objects" / "copy.bundle", rc=1)
+        self.assertFalse((self.src / ".git" / "objects" / "copy.bundle").exists())
+
+    def test_reject_incomplete_bundle_and_shallow_source(self):
+        commit(self.src, "second")
+        git(self.src, "bundle", "create", self.bundle, "main~..main")
+        self.call("verify-bundle", self.bundle, rc=1)
+        self.call("plan", self.bundle, self.dst, rc=1)
+        shallow = self.root / "shallow"
+        git(self.root, "clone", "--quiet", "--depth=1", self.src.as_uri(), shallow)
+        self.call("plan", shallow, self.dst, rc=1)
+        self.assertEqual(self.refs(), "")
