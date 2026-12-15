@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 OID = re.compile("[0-9a-f]{40}|[0-9a-f]{64}")
 PREFIX = ("refs/heads/", "refs/tags/")
 SPEC = ["refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
@@ -154,18 +154,39 @@ def validate_names(refs):
             raise Refused("unsupported ref name")
 
 
+def validate_standby(git, repo):
+    # A successful fsck in a partial clone can depend on a remote having the
+    # omitted objects. A standby must carry them itself.
+    if (
+        any(
+            os.path.lexists(repo / marker)
+            for marker in ("commondir", "worktrees", "shallow", "objects/info/alternates", "info/grafts")
+        )
+        or any((repo / subdir).is_symlink() for subdir in ("objects", "objects/pack", "objects/info"))
+        or any((repo / "objects/pack").glob("*.promisor"))
+    ):
+        raise Refused(
+            "choose a dedicated full mirror without partial packs, worktrees, grafts or shared objects"
+        )
+    status, _ = git.run(
+        repo,
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
+        allow=(0, 1),
+    )
+    if status == 0:
+        raise Refused("the standby cannot use partial clone or promisor settings")
+
+
 def local(git, repo, standby=False):
     if not (repo / "HEAD").is_file() or not (repo / "objects").is_dir():
         raise Refused("the target must already be a bare Git repository")
     if git.run(repo, "rev-parse", "--is-bare-repository")[1].strip() != b"true":
         raise Refused("only a bare destination is supported")
-    if standby and (
-        (repo / "worktrees").exists()
-        or (repo / "shallow").exists()
-        or (repo / "objects/info/alternates").exists()
-        or (repo / "info/grafts").exists()
-    ):
-        raise Refused("choose a dedicated full mirror without worktrees, grafts or shared object stores")
+    if standby:
+        validate_standby(git, repo)
     _, out = git.run(repo, "for-each-ref", "--format=%(objectname)%09%(refname)%09%(symref)", *PREFIX)
     refs = {}
     for line in out.split(b"\n"):
@@ -243,6 +264,46 @@ def stage(git, root, source):
     return repo, expected, obj_format
 
 
+def checkpoint(fmt, refs):
+    validate_names(refs)
+    if fmt not in ("sha1", "sha256") or not refs:
+        raise Refused("a recovery point needs a supported object format and at least one branch or tag")
+    # Include retained refs. The same contents may be restored to another disk.
+    state = ["gitduet-standby-v1", fmt, refs]
+    return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def audit(git, args):
+    git.env.update(GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    dest = path_of(args.target)
+    fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        current = local(git, dest, True)
+        fmt = git.run(dest, "rev-parse", "--show-object-format")[1].strip().decode()
+        fsck(git, dest)
+        if current != local(git, dest, True) or not os.path.samestat(os.fstat(fd), dest.stat()):
+            raise Refused("standby changed during the audit")
+        verified = checkpoint(fmt, current) == args.expect_sha256
+        if args.expect_head:
+            _, head = git.run(dest, "symbolic-ref", "-q", "--no-recurse", "HEAD", allow=(0, 1))
+            verified &= args.expect_head in current and head.rstrip(b"\n") == args.expect_head.encode()
+    finally:
+        os.close(fd)
+    if args.json:
+        print(
+            json.dumps(
+                dict(schema=1, tool="gitduet", verified=verified, metrics={"refs": len(current)}),
+                sort_keys=True,
+            )
+        )
+    elif verified:
+        print("Verified %d standby refs and their Git objects" % len(current))
+    else:
+        print("gitduet: standby differs from the reviewed checkpoint or expected HEAD", file=sys.stderr)
+    return 0 if verified else 1
+
+
 def compare(git, repo, source, remote, dest, current):
     create = sorted(set(remote) - set(current))
     retain = sorted(set(current) - set(remote))
@@ -286,7 +347,7 @@ def compare(git, repo, source, remote, dest, current):
         for action, names in actions.items()
         for ref in names
     ]
-    return dict(**actions, changes=changes, approval=approval)
+    return dict(schema=1, tool="gitduet", **actions, changes=changes, approval=approval)
 
 
 def update(git, dest, repo, source, advertised_refs, current, review):
@@ -422,6 +483,8 @@ def perform(args):
     git = Git(args.timeout)
     if args.cmd == "check":
         return health(git, args)
+    if args.cmd == "audit":
+        return audit(git, args)
     source = location(args.source)
     if args.cmd in ("bundle", "verify-bundle"):
         validate_source(git, source)
@@ -444,6 +507,8 @@ def perform(args):
             print("Verified %d branch and tag refs and their Git objects" % len(refs))
             return 0
         plan = compare(git, repo, source, refs, dest, current)
+        if not plan["blocked"]:
+            plan["standby_sha256"] = checkpoint(fmt, {**current, **refs})
         if args.cmd == "plan":
             if args.json:
                 print(json.dumps(plan, sort_keys=True))
@@ -458,6 +523,7 @@ def perform(args):
                         change["source"] or "-",
                     )
                 if not plan["blocked"]:
+                    print("Standby SHA-256", plan["standby_sha256"])
                     print("Approval", plan["approval"])
             return int(bool(plan["blocked"]))
         if plan["blocked"]:
@@ -482,12 +548,19 @@ def main():
         ("plan", "compare all branches and tags and print the approval digest"),
         ("apply", "recheck the plan and apply fast-forwards in one ref transaction"),
         ("check", "compare advertised IDs and check target connectivity"),
+        ("audit", "check a bare standby alone against a reviewed checkpoint"),
         ("verify", "stage and fsck the source and compare the complete standby"),
         ("bundle", "write and test a self-contained, full branch and tag bundle"),
         ("verify-bundle", "verify the bundle by restoring into an empty repository"),
     ]:
-        cmd = sub.add_parser(name, help=desc, description=desc)
-        cmd.add_argument("source", help="repository path, full bundle, SSH or HTTPS URL")
+        cmd = sub.add_parser(name, help=desc, description=desc, allow_abbrev=False)
+        if name == "audit":
+            cmd.add_argument("--expect-sha256", required=True, help="standby_sha256 from a reviewed plan")
+            cmd.add_argument(
+                "--expect-head", help="require this full refs/heads/... name as the default branch"
+            )
+        else:
+            cmd.add_argument("source", help="repository path, full bundle, SSH or HTTPS URL")
         cmd.add_argument("--timeout", default=300, type=int, help="total Git command budget in seconds")
         if name not in ("bundle", "verify-bundle"):
             cmd.add_argument("target", help="existing dedicated local bare repository")
@@ -497,7 +570,7 @@ def main():
             cmd.add_argument("--out", required=True, type=Path)
         if name == "verify-bundle":
             cmd.add_argument("--expect-sha256")
-        if name in ("plan", "bundle", "verify-bundle", "check"):
+        if name in ("plan", "bundle", "verify-bundle", "check", "audit"):
             fmt = cmd.add_mutually_exclusive_group()
             fmt.add_argument("--json", action="store_true")
             if name == "check":
@@ -505,6 +578,12 @@ def main():
     args = p.parse_args()
     if not 1 <= args.timeout <= 86400:
         p.error("--timeout must be 1 to 86400 seconds")
+    if (
+        args.cmd == "audit"
+        and args.expect_head is not None
+        and not re.fullmatch(r"refs/heads/[^\s\x00-\x1f\x7f]+", args.expect_head)
+    ):
+        p.error("--expect-head requires a full refs/heads/... reference")
     for label in ("approve", "expect_sha256"):
         value = getattr(args, label, None)
         if value is not None and not re.fullmatch("[a-f0-9]{64}", value):

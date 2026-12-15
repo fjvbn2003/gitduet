@@ -57,8 +57,17 @@ def exercise(format_name):
         cli("apply", src, mirror, "--approve", denied["approval"], status=1)
         if git(mirror, "branch", "--list", "extra") or git(mirror, "rev-parse", "release/1^{}") != old:
             raise RuntimeError("conflict allowed a partial update")
+        bundle.unlink()
+        src.rename(root / "offline")
+        checkpoint = fresh["standby_sha256"]
+        args = ["audit", mirror, "--expect-sha256", checkpoint, "--expect-head", "refs/heads/main"]
+        if not json.loads(cli(*args, "--json"))["verified"]:
+            raise RuntimeError("standby did not match the reviewed plan")
+        git(mirror, "update-ref", "-d", "refs/heads/feature/fix", old)
+        cli(*args, status=1)
         print(
-            format_name, "bundle, verified restore, stale approval, fast-forward and tag refusal passed"
+            format_name,
+            "bundle, verified restore, stale approval, fast-forward, tag refusal and offline audit passed",
         )
 
 

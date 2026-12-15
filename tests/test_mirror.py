@@ -1,5 +1,6 @@
 """Use real Git objects and ref transactions in disposable directories."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -71,6 +72,7 @@ class Mirror(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(self.refs(), "")
         self.assertEqual(git(self.dst, "count-objects", "-v").splitlines()[0], "count: 0")
+        self.assertEqual((plan["schema"], plan["tool"]), (1, "gitduet"))
         self.assertEqual(len(plan["create"]), 3)
         self.assertEqual(len(plan["approval"]), 64)
         self.assertEqual(plan, self.plan())
@@ -112,6 +114,7 @@ class Mirror(unittest.TestCase):
         commit(self.src, "changed")
         git(self.src, "tag", "-f", "v1")
         report = self.plan(rc=1)
+        self.assertNotIn("standby_sha256", report)
         self.assertEqual(report["blocked"], ["refs/tags/v1"])
         self.apply(report, rc=1)
         self.assertEqual(self.refs(), old)
@@ -203,6 +206,113 @@ class Mirror(unittest.TestCase):
         git(self.root, "init", "--bare", "-q", other)
         self.call("plan", other, self.dst, rc=1)
         self.assertEqual(git(self.dst, "rev-parse", "main"), self.first)
+
+    def audit(self, checkpoint, *args, rc=0):
+        return self.call("audit", self.dst, "--expect-sha256", checkpoint, *args, rc=rc)
+
+    def test_audit_without_source_or_bundle_preserves_refs_after_relocation(self):
+        self.call("bundle", self.src, "--out", self.bundle)
+        plan = self.plan(source=self.bundle)
+        saved = plan["standby_sha256"]
+        self.assertRegex(saved, "^[a-f0-9]{64}$")
+        self.assertNotEqual(saved, plan["approval"])
+        self.assertEqual(self.plan()["standby_sha256"], saved)
+        self.apply(plan, source=self.bundle)
+        self.assertEqual(self.plan()["standby_sha256"], saved)
+        self.src.rename(self.root / "offline")
+        self.bundle.unlink()
+        self.dst = self.dst.rename(self.root / "restored.git")
+        git(self.dst, "gc", "--quiet")
+        old = self.refs()
+        result = self.audit(saved, "--expect-head", "refs/heads/main", "--json")
+        self.assertEqual(
+            json.loads(result.stdout), dict(schema=1, tool="gitduet", verified=True, metrics={"refs": 3})
+        )
+        for private in ("topic", "main", str(self.dst), self.first):
+            self.assertNotIn(private, result.stdout)
+        self.assertEqual(old, self.refs())
+        self.assertFalse((self.dst / "FETCH_HEAD").exists())
+        self.audit("0" * 64, rc=1)
+        self.audit(saved[:12], rc=2)
+        self.audit(saved, "--expect-head", "main", rc=2)
+        self.call("audit", self.dst, rc=2)
+
+    def test_audit_covers_retained_branches_and_detects_ref_drift(self):
+        self.apply()
+        git(self.src, "branch", "-D", "topic/한글")
+        commit(self.src, "new tip")
+        plan = self.plan()
+        self.assertEqual(plan["retain"], ["refs/heads/topic/한글"])
+        saved = plan["standby_sha256"]
+        self.audit(saved, rc=1)
+        self.apply(plan)
+        self.audit(saved)
+        git(self.dst, "branch", "additional", "main")
+        self.assertFalse(json.loads(self.audit(saved, "--json", rc=1).stdout)["verified"])
+        git(self.dst, "branch", "-D", "additional")
+        git(self.dst, "symbolic-ref", "HEAD", "refs/heads/topic/한글")
+        self.audit(saved)
+        self.audit(saved, "--expect-head", "refs/heads/main", rc=1)
+        git(self.dst, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(self.dst, "branch", "-D", "topic/한글")
+        self.audit(saved, rc=1)
+        git(self.dst, "branch", "topic/한글", self.first)
+        self.audit(saved)
+        git(self.dst, "tag", "-f", "v1", "main")
+        self.audit(saved, rc=1)
+
+    def test_audit_refuses_missing_history_even_if_the_tip_ids_match(self):
+        plan = self.plan()
+        # fetch.fsckObjects may keep even a tiny pack intact. Make a loose,
+        # independent local copy so only a file blob can be removed.
+        self.dst = self.root / "loose.git"
+        git(self.root, "clone", "-q", "--bare", "--local", "--no-hardlinks", self.src, self.dst)
+        self.audit(plan["standby_sha256"])
+        blob = git(self.dst, "rev-parse", "main:data")
+        path = self.dst / "objects" / blob[:2] / blob[2:]
+        self.assertTrue(path.is_file())
+        path.unlink()
+        self.assertEqual(git(self.dst, "rev-parse", "main"), self.first)
+        self.audit(plan["standby_sha256"], rc=1)
+
+    def test_audit_refuses_concurrent_apply(self):
+        plan = self.plan()
+        self.apply(plan)
+        fd = os.open(self.dst, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.audit(plan["standby_sha256"], rc=1)
+        finally:
+            os.close(fd)
+        self.audit(plan["standby_sha256"])
+
+    def test_standby_must_be_complete_and_have_no_promisor(self):
+        plan = self.plan()
+        self.apply(plan)
+        checkpoint = plan["standby_sha256"]
+        for field, value in (
+            ("remote.backup.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+            ("extensions.partialclone", "backup"),
+        ):
+            with self.subTest(key=field):
+                git(self.dst, "config", field, value)
+                self.audit(checkpoint, rc=1)
+                self.call("plan", self.src, self.dst, rc=1)
+                git(self.dst, "config", "--unset", field)
+        for file in (
+            "objects/info/alternates",
+            "objects/pack/pack-test.promisor",
+            "info/grafts",
+            "shallow",
+        ):
+            with self.subTest(file=file):
+                marker = self.dst / file
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+                self.audit(checkpoint, rc=1)
+                marker.unlink()
+        self.audit(checkpoint)
 
     def test_check_contract_hides_names(self):
         p = self.call("check", self.src, self.dst, "--json", rc=1)

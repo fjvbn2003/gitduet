@@ -1,6 +1,6 @@
 # gitduet
 
-[English](README.md) · [두 VM 검증](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
+[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet&lang=ko) · [두 VM 검증](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
 
 **원본에서 실수로 브랜치를 지우거나 이력을 덮어썼을 때 두 번째 저장소에 있는 기록을 지킵니다.**
 
@@ -17,7 +17,7 @@ git init -q --bare -b main "$demo/standby.git"
 bin/gitduet plan "$source_url" "$demo/standby.git"
 ```
 
-기존 ID와 변경할 ID를 확인하세요. 승인할 경우에만 출력된 64자리 값을
+기존 ID와 변경할 ID를 확인하세요. 승인할 경우에만 `Approval` 옆의 64자리 값을
 `REVIEWED_PLAN`에 넣어 실행합니다. 이 값은 두 저장소와 전체 참조 목록에 묶여
 있습니다. 다른 사용자의 실행을 막으려면 파일 접근 권한도 제한해야 합니다.
 
@@ -38,6 +38,31 @@ SSH 키는 에이전트로 전달하고 호스트 키를 미리 확인하세요.
 - 이력이 갈라졌거나 기존 태그가 바뀌었거나 이름이 충돌하면 전체 적용을 거부합니다.
 - 확인 뒤 참조가 달라지면 새 계획이 필요합니다. 잠금에 실패하면 반영을 중단합니다.
 - 원격 쓰기와 자동 승격은 없습니다. 중단 직후에는 현재 참조를 확인한 뒤 재시도하세요.
+
+## 원본이 사라졌을 때 B만 검증하기
+
+차단된 변경이 없는 `plan --json`의 `standby_sha256`을 저장소 식별 정보, 검토 시각,
+기본 브랜치와 함께 별도 보관합니다. 반영하고 결과를 검증한 뒤에만 이 값을 복구 기준으로
+확정하세요. 복구 시 보관한 값을 `SAVED_STANDBY_SHA256`에 지정합니다.
+
+```sh
+bin/gitduet audit "$demo/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
+  --expect-head refs/heads/main --json
+```
+
+원본 주소와 번들 없이 Git 전송을 비활성화하고, 같은 도구의 동시 반영을 잠금으로 막습니다.
+[`git fsck --full --strict`](https://git-scm.com/docs/git-fsck)로 객체를 점검한 전후의
+브랜치와 태그를 비교합니다. 다른 쓰기와 유지보수 작업을 중지한 상태에서 실행하세요.
+JSON을 요청했더라도 종료 코드가 0이 아니면 전환을 멈추고 원인을 확인합니다.
+
+검증값에는 Git 객체 형식, 보존하는 참조를 포함한 모든 브랜치와 태그의 이름과 ID가
+들어갑니다. 위치 변경과 재압축은 허용하며, 브랜치 추가와 태그 이동은 감지합니다.
+의도적으로 B에만 남긴 브랜치가 있으면 `audit`을 통과해도 `check`는 차이를 보고합니다.
+`--expect-head`는 필요할 때 기본 브랜치를 따로 대조합니다. 쓰기 승인값은 두 저장소와
+변경 계획에, 아래의 번들 체크섬은 파일 내용에 연결되므로 구별해 보관하세요.
+
+[부분 복제](https://git-scm.com/docs/partial-clone) 설정이나 외부 객체 저장소가 있는
+대상은 거부합니다. 검증값의 출처와 기록 이후 발생한 푸시는 별도로 확인해야 합니다.
 
 ## 복구 실습
 

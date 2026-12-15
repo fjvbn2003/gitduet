@@ -1,6 +1,6 @@
 # gitduet
 
-[한국어](README.ko.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
 
 **Keep a second Git repository without propagating a mistaken deletion or force-push.**
 
@@ -51,6 +51,38 @@ Initialize it with the intended default branch and matching Git object format.
 The approval hash binds both complete maps and the endpoints. It prevents
 applying a stale review to a different set of refs. Anyone with local write
 access can calculate it, so restrict access separately.
+
+## Can I trust B if the source is offline?
+
+Keep `standby_sha256` from an unblocked `plan --json` with the reviewed
+repository identity, time and expected default branch in an independent
+record. Activate that recovery point only after applying the plan and
+checking the result. Set `SAVED_STANDBY_SHA256` from the record.
+
+```sh
+bin/gitduet audit "$demo/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
+  --expect-head refs/heads/main --json
+```
+
+This command takes no source URL or bundle. It locks against cooperating
+applies, disables Git transports, checks the objects with
+[`git fsck --full --strict`](https://git-scm.com/docs/git-fsck)
+and reads the branch and tag IDs before and after. Keep other writers
+and maintenance processes stopped throughout. A nonzero exit means stop
+and investigate. Inspect the exit code even when requesting JSON.
+
+The checkpoint covers the Git object format and every expected branch
+and tag, including retained refs. Moving or repacking the bare repository
+preserves it. Adding a branch or changing a tag breaks it. With retained refs,
+an audit can pass while `check` still reports differences from A. The optional
+`--expect-head` checks the local default branch separately. The approval
+digest still binds a proposed write to both endpoints, and the bundle
+checksum below covers the file bytes. Keep all three values distinct.
+
+Use a full, self-contained standby. Repositories configured for
+[partial clones](https://git-scm.com/docs/partial-clone) or shared object
+storage are refused. The checkpoint cannot authenticate its own origin
+or account for later pushes on A. Verify who approved it and check for gaps.
 
 ## Keep an independent recovery point
 
