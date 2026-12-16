@@ -1,6 +1,6 @@
 # gitduet
 
-[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet&lang=ko) · [두 VM 검증](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
+[English](README.md) · [로컬 실습](#삭제된-브랜치에서-파일-읽기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
 
 **원본에서 실수로 브랜치를 지우거나 이력을 덮어썼을 때 두 번째 저장소에 있는 기록을 지킵니다.**
 
@@ -8,13 +8,38 @@ Linux 또는 macOS에서 Git 2.39 이상과 Python 3.9 이상을 사용합니다
 A의 브랜치와 태그를 읽고 B의 전용 bare 저장소에 어떤 변경이 필요한지 보여줍니다.
 사용자가 확인한 계획에 한해 새 참조를 만들고 기존 브랜치를 앞쪽으로 이동합니다.
 
-## 사용해 보기
+## 삭제된 브랜치에서 파일 읽기
+
+이 저장소의 `main`에서 **Code → Download ZIP**을 선택하세요. 압축을 풀고 `gitduet-main` 폴더에서 실행합니다. 이미 복제했다면 같은 브랜치의 최상위 폴더를 사용하세요.
+
+임시 로컬 저장소 두 곳에서 커밋을 만들고 B로 복사한 뒤 A에서만 브랜치를 삭제합니다. 실습이 끝나면 두 저장소를 정리합니다.
 
 ```sh
-demo=$(mktemp -d)
+python3 -B tests/demo.py --lang ko
+```
+
+예상 출력
+
+```text
+A에서 삭제한 브랜치가 B에 남았습니다. refs/heads/receipts
+check 결과는 retained_refs입니다. 두 저장소의 목록이 다릅니다.
+B가 삭제 전 기록과 일치합니다. order.txt에서 주문 43을 읽었습니다.
+```
+
+B에만 남은 브랜치가 있어 `check`의 종료 코드는 1입니다. 삭제 전 기록과 대조한 `audit`은 통과합니다. 파일을 확인한 뒤 A로 돌려놓을 내용을 결정하세요.
+
+[실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/gitduet.html) · [두 VM 검증](tests/two-guest.json)
+
+## 사용해 보기
+
+이 선택 실습은 GitHub 접속이 필요합니다. 같은 셸에서 실행하고 한 단계라도 실패하면 멈추세요.
+임시 폴더 `$demo`는 확인 후 정리하세요.
+
+```sh
+demo=$(mktemp -d "${TMPDIR:-/tmp}/gitduet.XXXXXXXX")
 source_url=https://github.com/fjvbn2003/sqliteduet.git
-git init -q --bare -b main "$demo/standby.git"
-bin/gitduet plan "$source_url" "$demo/standby.git"
+git init -q --bare -b main "${demo:?No temporary directory}/standby.git"
+bin/gitduet plan "$source_url" "${demo:?No temporary directory}/standby.git"
 ```
 
 기존 ID와 변경할 ID를 확인하세요. 승인할 경우에만 `Approval` 옆의 64자리 값을
@@ -22,9 +47,9 @@ bin/gitduet plan "$source_url" "$demo/standby.git"
 있습니다. 다른 사용자의 실행을 막으려면 파일 접근 권한도 제한해야 합니다.
 
 ```sh
-bin/gitduet apply "$source_url" "$demo/standby.git" --approve "$REVIEWED_PLAN"
-bin/gitduet check "$source_url" "$demo/standby.git" --json
-bin/gitduet verify "$source_url" "$demo/standby.git"
+bin/gitduet apply "$source_url" "${demo:?No temporary directory}/standby.git" --approve "$REVIEWED_PLAN"
+bin/gitduet check "$source_url" "${demo:?No temporary directory}/standby.git" --json
+bin/gitduet verify "$source_url" "${demo:?No temporary directory}/standby.git"
 ```
 
 원본은 로컬 경로, 전체 번들, HTTPS 또는 `ssh://git@host/path/repo.git`입니다.
@@ -46,7 +71,7 @@ SSH 키는 에이전트로 전달하고 호스트 키를 미리 확인하세요.
 확정하세요. 복구 시 보관한 값을 `SAVED_STANDBY_SHA256`에 지정합니다.
 
 ```sh
-bin/gitduet audit "$demo/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
+bin/gitduet audit "${demo:?No temporary directory}/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
   --expect-head refs/heads/main --json
 ```
 
@@ -67,7 +92,7 @@ JSON을 요청했더라도 종료 코드가 0이 아니면 전환을 멈추고 �
 ## 복구 실습
 
 ```sh
-bin/gitduet bundle "$demo/standby.git" --out "$demo/recovery.bundle" --json
+bin/gitduet bundle "${demo:?No temporary directory}/standby.git" --out "$demo/recovery.bundle" --json
 bin/gitduet verify-bundle "$demo/recovery.bundle"
 git init -q --bare -b main "$demo/restored.git"
 bin/gitduet plan "$demo/recovery.bundle" "$demo/restored.git"
@@ -91,3 +116,7 @@ LFS, 서브모듈 원본, HEAD 선택, 노트, 접근 권한과 호스팅 정보
 
 `make check`로 SHA-1과 SHA-256 실험을 반복할 수 있습니다.
 [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [MIT-0](LICENSE)
+
+위 실습은 `main` 기준입니다. [사전 릴리스 묶음](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1)은 별도 안내가 포함된 이전 버전입니다.
+
+[설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md) · [문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/gitduet/issues/new/choose) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)

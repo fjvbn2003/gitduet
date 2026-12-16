@@ -1,6 +1,6 @@
 # gitduet
 
-[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Try locally](#recover-a-file-from-a-deleted-branch) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
 
 **Keep a second Git repository without propagating a mistaken deletion or force-push.**
 
@@ -12,22 +12,47 @@ A destination-only ref always stays on B.
 Use Git 2.39+ and Python 3.9+ on Linux or macOS. The executable uses the
 standard library and the Git CLI. No daemon, CI token or service account required.
 
-## Try a public repository
+## Recover a file from a deleted branch
+
+On `main`, choose **Code → Download ZIP** and open the extracted `gitduet-main` directory. From a clone, use the root of the same branch.
+
+Use two temporary local repositories. The demo creates a commit, copies it to B and deletes the branch only on A. It removes both repositories on exit.
 
 ```sh
-demo=$(mktemp -d)
+python3 -B tests/demo.py
+```
+
+Expected output
+
+```text
+B kept the branch deleted on A. refs/heads/receipts
+check reported retained_refs. The ref sets differ.
+B passed the pre-deletion audit. Read order 43 from order.txt.
+```
+
+Expect `check` to exit 1. The branch exists only on B. An `audit` against the recorded checkpoint still passes. Inspect the file before deciding what belongs on A.
+
+[See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/gitduet.html) · [Two-VM drill](tests/two-guest.json)
+
+## Try a public repository
+
+This optional example needs GitHub access. Stay in one shell. Stop if any
+command fails. Inspect the temporary `$demo` folder and remove it when done.
+
+```sh
+demo=$(mktemp -d "${TMPDIR:-/tmp}/gitduet.XXXXXXXX")
 source_url=https://github.com/fjvbn2003/sqliteduet.git
-git init -q --bare -b main "$demo/standby.git"
-bin/gitduet plan "$source_url" "$demo/standby.git"
+git init -q --bare -b main "${demo:?No temporary directory}/standby.git"
+bin/gitduet plan "$source_url" "${demo:?No temporary directory}/standby.git"
 ```
 
 Review each action. Copy the displayed 64-character approval digest into
 `REVIEWED_PLAN` only after deciding that those changes belong on the standby.
 
 ```sh
-bin/gitduet apply "$source_url" "$demo/standby.git" --approve "$REVIEWED_PLAN"
-bin/gitduet check "$source_url" "$demo/standby.git" --json
-bin/gitduet verify "$source_url" "$demo/standby.git"
+bin/gitduet apply "$source_url" "${demo:?No temporary directory}/standby.git" --approve "$REVIEWED_PLAN"
+bin/gitduet check "$source_url" "${demo:?No temporary directory}/standby.git" --json
+bin/gitduet verify "$source_url" "${demo:?No temporary directory}/standby.git"
 ```
 
 The source can be a local repository root, a full Git bundle, an HTTPS URL
@@ -60,7 +85,7 @@ record. Activate that recovery point only after applying the plan and
 checking the result. Set `SAVED_STANDBY_SHA256` from the record.
 
 ```sh
-bin/gitduet audit "$demo/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
+bin/gitduet audit "${demo:?No temporary directory}/standby.git" --expect-sha256 "$SAVED_STANDBY_SHA256" \
   --expect-head refs/heads/main --json
 ```
 
@@ -87,7 +112,7 @@ or account for later pushes on A. Verify who approved it and check for gaps.
 ## Keep an independent recovery point
 
 ```sh
-bin/gitduet bundle "$demo/standby.git" --out "$demo/recovery.bundle" --json
+bin/gitduet bundle "${demo:?No temporary directory}/standby.git" --out "$demo/recovery.bundle" --json
 bin/gitduet verify-bundle "$demo/recovery.bundle"
 git init -q --bare -b main "$demo/restored.git"
 bin/gitduet plan "$demo/recovery.bundle" "$demo/restored.git"
@@ -125,3 +150,7 @@ There is no automatic failover or remote write operation.
 
 Run `make check` to exercise failures plus full SHA-1 and SHA-256 bundle drills.
 [Observed on two VMs](tests/two-guest.json) · [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [MIT-0](LICENSE)
+
+Use `main` for the local example. The [pre-release kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1) contains an earlier snapshot with its own instructions.
+
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/gitduet/issues/new/choose) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
