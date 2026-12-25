@@ -112,6 +112,8 @@ bin/gitduet plan "$demo/recovery.bundle" "$demo/restored.git"
 
 객체 전송 뒤 하나의 참조 트랜잭션을 준비합니다. 동시 읽기에서는 서로 다른 시점의
 값이 보일 수 있습니다. B는 단일 쓰기 주체만 접근하게 하고 작업 중 GC를 피하세요.
+`refs/heads/`와 `refs/tags/` 밖의 참조는 무시합니다. `git filter-branch`가 A에 남기는
+`refs/original/` 백업도 여기에 해당합니다.
 LFS, 서브모듈 원본, HEAD 선택, 노트, 접근 권한과 호스팅 정보는 별도로 백업하세요.
 
 `make check`로 SHA-1과 SHA-256 실험을 반복할 수 있습니다.

@@ -141,7 +141,9 @@ There is no automatic failover or remote write operation.
   outcome. Inspect the refs before retrying. Readers can observe individual
   ref writes at different times. Keep B private during changes, use a single
   writer and avoid concurrent garbage collection.
-- Only branches, tags and the Git objects they reach are included. Capture
+- Only branches, tags and the Git objects they reach are included. Refs outside
+  `refs/heads/` and `refs/tags/` are ignored, for example the `refs/original/`
+  backup that `git filter-branch` leaves on A. Capture
   LFS content, submodule repositories, hosting metadata, notes, access
   policy, hooks and the choice of HEAD separately. Use trusted sources.
   A valid history can still contain unwanted code or secrets.

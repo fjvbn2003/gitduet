@@ -136,8 +136,13 @@ def advertised(git, source):
     for line in out.split(b"\n"):
         if not line:
             continue
-        oid, name = line.decode("utf-8").split("\t")
-        if not OID.fullmatch(oid) or not name.startswith(PREFIX) or name in refs:
+        oid, name = line.split(b"\t")
+        # Patterns match the end of a name, so this also lists refs such as
+        # refs/original/refs/heads/main, a backup left by git filter-branch.
+        if not name.startswith(tuple(p.encode() for p in PREFIX)):
+            continue
+        oid, name = oid.decode("ascii"), name.decode("utf-8")
+        if not OID.fullmatch(oid) or name in refs:
             raise Refused("unexpected advertised reference")
         refs[name] = oid
     validate_names(refs)

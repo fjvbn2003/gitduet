@@ -7,6 +7,11 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Ignore source refs that only end like a branch or tag, such as the
+  `refs/original/refs/heads/main` backup left by `git filter-branch`. `plan`,
+  `apply`, `verify` and `bundle` used to refuse such a source, and `check`
+  reported `source_unavailable`.
+  Approvals and saved `standby_sha256` values are unchanged.
 - `tests/demo.py` runs a short local example with synthetic data, in English
   or Korean. The offline tests check its command and output against both READMEs.
 

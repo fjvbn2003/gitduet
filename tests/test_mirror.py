@@ -333,6 +333,24 @@ class Mirror(unittest.TestCase):
         self.assertNotIn("refs/notes", self.refs())
         self.assertIn("refs/heads/main", self.refs())
 
+    def test_refs_that_only_end_like_a_branch_or_tag_are_ignored(self):
+        # git filter-branch keeps refs/original/refs/heads/... as its backup.
+        # ls-remote patterns match the end of a name and list it too.
+        outside = ("refs/original/refs/heads/main", "refs/backup/refs/tags/v1")
+        for ref in outside:
+            git(self.src, "update-ref", ref, self.first)
+        git(self.src, "pack-refs", "--all")
+        with (self.src / ".git/packed-refs").open("ab") as f:
+            f.write(self.first.encode() + b" refs/zz/refs/heads/not-utf8-\xff\n")
+        plan = self.plan()
+        self.assertEqual(plan["create"], ["refs/heads/main", "refs/heads/topic/한글", "refs/tags/v1"])
+        self.apply(plan)
+        self.call("verify", self.src, self.dst)
+        self.assertTrue(json.loads(self.call("check", self.src, self.dst, "--json").stdout)["healthy"])
+        receipt = json.loads(self.call("bundle", self.src, "--out", self.bundle, "--json").stdout)
+        self.assertEqual(receipt["refs"], 3)
+        self.assertEqual(len(git(self.dst, "for-each-ref").splitlines()), 3)
+
     def test_target_with_detached_worktree_is_refused(self):
         self.apply()
         git(self.dst, "worktree", "add", "--detach", self.root / "work", "main")
