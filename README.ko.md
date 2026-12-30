@@ -1,6 +1,6 @@
 # gitduet
 
-[English](README.md) · [로컬 실습](#삭제된-브랜치에서-파일-읽기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
+[English](README.md) · [그림으로 보기](#삭제한-브랜치와-옮긴-태그) · [로컬 실습](#삭제된-브랜치에서-파일-읽기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
 
 **원본에서 실수로 브랜치를 지우거나 이력을 덮어썼을 때 두 번째 저장소에 있는 기록을 지킵니다.**
 
@@ -29,6 +29,14 @@ B가 삭제 전 기록과 일치합니다. order.txt에서 주문 43을 읽었�
 B에만 남은 브랜치가 있어 `check`의 종료 코드는 1입니다. 삭제 전 기록과 대조한 `audit`은 통과합니다. 파일을 확인한 뒤 A로 돌려놓을 내용을 결정하세요.
 
 [실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/gitduet.html) · [두 VM 검증](tests/two-guest.json)
+
+### 삭제한 브랜치와 옮긴 태그
+
+[![A에서는 retired 브랜치를 지웠지만 검토한 갱신을 적용한 B에는 그 이름이 남았습니다.](docs/recovery.ko.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=gitduet&lang=ko&step=1)
+
+로컬 예제의 브랜치 이름은 `receipts`입니다. 아래 비교에서는 `retired`를 지우고 `stable` 태그를 옮겼습니다. B에서 브랜치를 보관해야 한다면 이름만 보지 말고 그 브랜치가 가리키는 커밋 ID도 대조하세요.
+
+[직접 조작하기](https://fjvbn2003.github.io/duet-lab/flow.html?tool=gitduet&lang=ko&step=1) · [짧은 GIF 보기](https://fjvbn2003.github.io/duet-lab/animations/gitduet.ko.gif) · [복구 전 확인 순서](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions-KO)
 
 ## 사용해 보기
 

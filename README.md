@@ -1,6 +1,6 @@
 # gitduet
 
-[한국어](README.ko.md) · [Try locally](#recover-a-file-from-a-deleted-branch) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
+[한국어](README.ko.md) · [Illustrated drill](#a-deleted-branch-and-a-moved-tag) · [Try locally](#recover-a-file-from-a-deleted-branch) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=gitduet) · [Wiki](https://github.com/fjvbn2003/gitduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/gitduet/actions/workflows/ci.yml)
 
 **Keep a second Git repository without propagating a mistaken deletion or force-push.**
 
@@ -33,6 +33,14 @@ B passed the pre-deletion audit. Read order 43 from order.txt.
 Expect `check` to exit 1. The branch exists only on B. An `audit` against the recorded checkpoint still passes. Inspect the file before deciding what belongs on A.
 
 [See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/gitduet.html) · [Two-VM drill](tests/two-guest.json)
+
+### A deleted branch and a moved tag
+
+[![A deleted the branch named retired. B still has that name after a reviewed update.](docs/recovery.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=gitduet&lang=en&step=1)
+
+The local demo uses a branch called `receipts`. In the comparison below, we deleted `retired` and later moved the `stable` tag. To verify what B preserved, check the commit ID behind each name.
+
+[Interactive walkthrough](https://fjvbn2003.github.io/duet-lab/flow.html?tool=gitduet&lang=en&step=1) · [Watch the GIF](https://fjvbn2003.github.io/duet-lab/animations/gitduet.gif) · [Recovery checklist](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions)
 
 ## Try a public repository
 
