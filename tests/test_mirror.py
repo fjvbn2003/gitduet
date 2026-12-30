@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[1] / "bin/gitduet"
 
@@ -17,8 +18,13 @@ def git(repo, *args):
         ["git", "-C", str(repo), *map(str, args)],
         text=True,
         stderr=subprocess.PIPE,
+        timeout=30,
         env=dict(
-            os.environ,
+            PATH=os.environ["PATH"],
+            HOME=str(repo),
+            GIT_TEMPLATE_DIR="",
+            GIT_TERMINAL_PROMPT="0",
+            GIT_ALLOW_PROTOCOL="file",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             GIT_AUTHOR_NAME="Test",
@@ -107,6 +113,15 @@ class Mirror(unittest.TestCase):
         self.assertIn("refs/heads/main", report["blocked"])
         self.apply(report, rc=1)
         self.assertEqual(self.refs(), old)
+
+    def test_fixture_commands_stay_in_their_own_repository(self):
+        # In a shell started by a Git hook, -C alone does not select a repository.
+        # Both paths in this example belong to the test.
+        with patch.dict(os.environ, GIT_DIR=str(self.dst), GIT_INDEX_FILE=str(self.root / "other.index")):
+            directory = git(self.src, "rev-parse", "--absolute-git-dir")
+            index = git(self.src, "rev-parse", "--path-format=absolute", "--git-path", "index")
+        self.assertEqual(Path(directory).resolve(), (self.src / ".git").resolve())
+        self.assertEqual(Path(index).resolve(), (self.src / ".git" / "index").resolve())
 
     def test_rewritten_tag_blocks_every_update(self):
         self.apply()

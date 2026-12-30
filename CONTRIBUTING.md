@@ -2,8 +2,41 @@
 
 [한국어](CONTRIBUTING.ko.md) · [Branches and releases](BRANCHING.md) · [Security](SECURITY.md)
 
-A useful first contribution can be a failing test, clearer example,
-translation or a brief account of a restore drill. Test a divergent tag or a branch name containing a slash.
+`main` can fast-forward, but someone moved `v1` to a different commit.
+Which commit should the standby’s `main` point to after the update is refused?
+
+## Move a tag in a disposable repository
+
+Use Python 3.9+ and Git 2.39+ on Linux or macOS. From the repository root,
+run [these two tests](tests/test_mirror.py).
+
+```sh
+python3 -B -m unittest discover -s tests -p test_mirror.py -k test_rewritten_tag -k test_fixture_commands
+```
+
+In the tag test, `blocked` lists just `refs/tags/v1`. Check **all** the
+standby refs after the refusal. Even the branch that could fast-forward
+must keep its old value. The other test runs Git with a different repository
+and index in the environment and checks that the fixture still uses its own.
+
+## Take the source offline
+
+```sh
+make integration
+```
+
+The [integration test](tests/integration.py) creates a source, a bare standby
+and a bundle in a temporary directory. It runs without a GitHub account or
+container runtime.
+
+- The proposed update moves `release/1` and creates `extra`. When the tag
+  move is refused, `extra` must also be absent.
+- Remove the bundle and rename the source. The approved audit of B should
+  still pass. Delete `feature/fix` on B and the same audit must fail.
+
+Look for two success lines, one starting with `sha1` and one with `sha256`.
+If you see just one, include `git --version` and the failing command in your report.
+[Compare the branches and tags from two VMs](https://fjvbn2003.github.io/duet-lab/cases/gitduet.html#ubuntu).
 
 ## Start with a small reproduction
 
@@ -11,13 +44,13 @@ translation or a brief account of a restore drill. Test a divergent tag or a bra
    Include the command, versions, expected behavior and the smallest
    synthetic fixture that demonstrates the problem.
 2. Fork the project and create a short-lived branch from current `main`.
-3. Run the offline checks below, add a failing regression and run them again
-   after the fix. Exercise the changed behavior on a disposable host.
+3. For a bug, show the failing case before the fix and run the full checks
+   after the change.
 4. Open a focused pull request against `main`. Describe the risk to existing
    data, test output, compatibility and how an operator can roll back.
    Drafts are welcome for early feedback.
 
-### Offline
+### Other local tests
 
 ```sh
 make lint test
@@ -27,16 +60,6 @@ make lint test
 checks what readers see in [English](README.md) and [Korean](README.ko.md).
 If behavior changes, run `python3 -B tests/demo.py` and `python3 -B tests/demo.py --lang ko`.
 Explain the new result in both guides. Keep real addresses and credentials out of examples.
-
-### Small live test
-
-Use a clean test account and a separate host. Integration scripts can
-create and remove containers, networks, volumes or local fixtures with
-reserved names. Keep production credentials and data off this host.
-
-```sh
-make integration
-```
 
 ## Safety and review
 
