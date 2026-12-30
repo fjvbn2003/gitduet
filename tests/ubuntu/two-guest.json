@@ -1,0 +1,58 @@
+{
+  "observed_at": "2026-12-30T11:14:53+00:00",
+  "guests": 2,
+  "source_sha256": "802859a887a87ecca4ad0d8abc51ff3026d30ee70608900009a61b6d180450a3",
+  "runtime": "git version 2.43.0",
+  "initial": {
+    "healthy": true,
+    "metrics": {
+      "different_refs": 0,
+      "missing_refs": 0,
+      "retained_refs": 0,
+      "source_refs": 3
+    },
+    "nodes": {
+      "a": true,
+      "b": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "gitduet"
+  },
+  "forward": {
+    "healthy": true,
+    "metrics": {
+      "different_refs": 0,
+      "missing_refs": 0,
+      "retained_refs": 0,
+      "source_refs": 3
+    },
+    "nodes": {
+      "a": true,
+      "b": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "gitduet"
+  },
+  "retag_blocked_without_partial_creation": true,
+  "truncated_bundle_blocked": true,
+  "source_path_detached": true,
+  "standby_bundles_removed": true,
+  "history_repacked": true,
+  "audit_without_source": {
+    "metrics": {
+      "refs": 3
+    },
+    "schema": 1,
+    "tool": "gitduet",
+    "verified": true
+  },
+  "missing_branch_rejected": true,
+  "stale_checkpoint_rejected": true,
+  "https_pull_verified": true,
+  "transport": "SSH",
+  "os": "Ubuntu 24.04.5 LTS",
+  "architecture": "amd64",
+  "source_commit": "a74275fadddbaa09f7ea95ec395390ca73bcf6cf"
+}

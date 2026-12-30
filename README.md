@@ -117,6 +117,12 @@ Use a full, self-contained standby. Repositories configured for
 storage are refused. The checkpoint cannot authenticate its own origin
 or account for later pushes on A. Verify who approved it and check for gaps.
 
+**Did B accept part of a rejected update?** We tried to move a tag and add a
+branch in the same bundle. B kept the original tag and created no branch.
+We removed the bundle and ran `audit` without network access. It verified three
+refs. We deleted one branch and the same check failed. [SHA-1](tests/ubuntu/sha1.json) ·
+[SHA-256](tests/ubuntu/sha256.json) · [HTTPS and offline checks](tests/ubuntu/two-guest.json)
+
 ## Keep an independent recovery point
 
 ```sh
@@ -161,7 +167,7 @@ There is no automatic failover or remote write operation.
 Run `make check` to exercise failures plus full SHA-1 and SHA-256 bundle drills.
 [Observed on two VMs](tests/two-guest.json) · [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [MIT-0](LICENSE)
 
-Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) ships this client with its own instructions.
+Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) contains an earlier build of `gitduet`. Use the instructions inside that kit.
 
 Two-node tools in the same series: [pgduet](https://github.com/fjvbn2003/pgduet) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet) (SQLite) · [couchduet](https://github.com/fjvbn2003/couchduet) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet) (OCI images). [Duet Lab](https://github.com/fjvbn2003/duet-lab) compares them and ships the offline kit.
 

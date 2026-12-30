@@ -97,6 +97,13 @@ JSON을 요청했더라도 종료 코드가 0이 아니면 전환을 멈추고 �
 [부분 복제](https://git-scm.com/docs/partial-clone) 설정이나 외부 객체 저장소가 있는
 대상은 거부합니다. 검증값의 출처와 기록 이후 발생한 푸시는 별도로 확인해야 합니다.
 
+**태그 변경이 거절되면 새 브랜치는 어떻게 될까요?** 기존 태그를 옮기는 변경과
+새 브랜치를 한 묶음으로 보냈습니다. B에는 원래 태그가 남았고 새 브랜치도 생기지 않았습니다.
+묶음 파일을 지우고 네트워크를 쓸 수 없는 환경에서 `audit`을 실행했습니다.
+브랜치와 태그 세 개가 모두 확인됐습니다. 브랜치 하나를 지우자 같은 검사가 실패했습니다.
+[SHA-1](tests/ubuntu/sha1.json) · [SHA-256](tests/ubuntu/sha256.json) ·
+[HTTPS 전송과 사본 검사](tests/ubuntu/two-guest.json)
+
 ## 복구 실습
 
 ```sh
@@ -127,7 +134,7 @@ LFS, 서브모듈 원본, HEAD 선택, 노트, 접근 권한과 호스팅 정보
 `make check`로 SHA-1과 SHA-256 실험을 반복할 수 있습니다.
 [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [MIT-0](LICENSE)
 
-위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이 클라이언트와 별도 안내가 들어 있습니다.
+위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이전 버전의 `gitduet`이 들어 있습니다. 그 묶음에서는 동봉한 안내를 따르세요.
 
 같은 시리즈의 두 노드 도구: [pgduet](https://github.com/fjvbn2003/pgduet/blob/main/README.ko.md) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet/blob/main/README.ko.md) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet/blob/main/README.ko.md) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet/blob/main/README.ko.md) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet/blob/main/README.ko.md) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet/blob/main/README.ko.md) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet/blob/main/README.ko.md) (SQLite) · [couchduet](https://github.com/fjvbn2003/couchduet/blob/main/README.ko.md) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet/blob/main/README.ko.md) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet/blob/main/README.ko.md) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet/blob/main/README.ko.md) (OCI 이미지). [Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서 전체 도구를 비교하고 오프라인 묶음을 받을 수 있습니다.
 
