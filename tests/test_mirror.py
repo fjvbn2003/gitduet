@@ -134,6 +134,116 @@ class Mirror(unittest.TestCase):
         self.apply(report, rc=1)
         self.assertEqual(self.refs(), old)
 
+    def replace(self, *refs, rc=0):
+        opts = [x for ref in refs for x in ("--replace", ref)]
+        plan = json.loads(self.call("plan", self.src, self.dst, "--json", *opts, rc=rc).stdout)
+        if rc == 0:
+            self.call("apply", self.src, self.dst, "--approve", plan["approval"], rc=1)
+            self.call("apply", self.src, self.dst, "--approve", plan["approval"], *opts)
+        return plan
+
+    def test_replace_moves_a_rewritten_branch_and_keeps_the_old_commit(self):
+        self.apply()
+        lost = commit(self.src, "old line")
+        self.apply()
+        git(self.src, "reset", "--quiet", "--hard", self.first)
+        self.assertIn("moved back", self.call("plan", self.src, self.dst, rc=1).stdout)
+        new = commit(self.src, "new line")
+        git(self.src, "branch", "another")
+        before = self.refs()
+        text = self.call("plan", self.src, self.dst, rc=1).stdout
+        self.assertIn("BLOCKED. refs/heads/main branch diverged", text)
+        self.assertNotIn("Approval", text)
+        plan = self.replace("refs/heads/main")
+        kept = "refs/gitduet/kept/heads/main/" + lost[:12]
+        self.assertEqual([x["action"] for x in plan["changes"]], ["create", "replace"])
+        self.assertEqual(plan["changes"][1]["kept"], kept)
+        # duet-lab refuses reports with other fields.
+        fields = "schema tool advance blocked changes create retain standby_sha256 approval"
+        self.assertEqual(set(plan), set(fields.split()))
+        self.assertNotEqual(self.refs(), before)
+        self.assertEqual(git(self.dst, "rev-parse", "main", "another", kept), "\n".join([new, new, lost]))
+        self.call("verify", self.src, self.dst)
+        self.assertTrue(json.loads(self.call("check", self.src, self.dst, "--json").stdout)["healthy"])
+        self.audit(plan["standby_sha256"])
+        git(self.dst, "gc", "--quiet", "--prune=now")
+        self.assertEqual(git(self.dst, "show", lost + ":data"), "old line")
+        # The same branch can go back and be replaced again. The first kept name still fits.
+        git(self.src, "reset", "--quiet", "--hard", lost)
+        self.replace("refs/heads/main")
+        git(self.src, "reset", "--quiet", "--hard", new)
+        self.replace("refs/heads/main")
+        self.assertEqual(git(self.dst, "rev-parse", "main", kept), "\n".join([new, lost]))
+        self.assertEqual(len(git(self.dst, "for-each-ref", "refs/gitduet").splitlines()), 2)
+
+    def test_replace_keeps_the_annotated_tag_object(self):
+        self.apply()
+        old = git(self.dst, "rev-parse", "v1")
+        commit(self.src, "changed")
+        git(self.src, "tag", "-f", "v1")
+        self.replace("refs/tags/v1")
+        self.assertEqual(git(self.dst, "rev-parse", "v1"), git(self.src, "rev-parse", "v1"))
+        self.assertEqual(git(self.dst, "cat-file", "-t", "refs/gitduet/kept/tags/v1/" + old[:12]), "tag")
+
+    def test_kept_values_of_nested_names_can_coexist(self):
+        # topic becomes topic/v2 at the same commit. README keeps topic, then v2 is rebased.
+        git(self.src, "branch", "-D", "topic/한글")
+        git(self.src, "branch", "topic")
+        self.apply()
+        git(self.src, "branch", "-m", "topic", "topic/v2")
+        old = git(self.dst, "rev-parse", "topic")
+        git(self.dst, "update-ref", "refs/gitduet/kept/heads/topic/" + old[:12], old, "")
+        git(self.dst, "update-ref", "-d", "refs/heads/topic", old)
+        self.apply()
+        git(self.src, "checkout", "--quiet", "--orphan", "rewritten")
+        commit(self.src, "rewritten")
+        git(self.src, "branch", "-M", "topic/v2")
+        self.replace("refs/heads/topic/v2")
+        self.assertEqual(
+            git(self.dst, "for-each-ref", "--format=%(refname)", "refs/gitduet").splitlines(),
+            ["refs/gitduet/kept/heads/topic/" + x + old[:12] for x in ("", "v2/")],
+        )
+
+    def test_replace_covers_only_the_named_blocked_ref(self):
+        self.apply()
+        commit(self.src, "changed")
+        git(self.src, "tag", "-f", "v1")
+        git(self.src, "branch", "-D", "topic/한글")
+        git(self.src, "branch", "topic")
+        before = git(self.dst, "for-each-ref")
+        for ref in ("refs/heads/main", "refs/heads/topic", "refs/heads/missing", "v1"):
+            self.call("plan", self.src, self.dst, "--replace", ref, rc=1)
+        # Replacing the tag does not accept the name collision.
+        plan = self.replace("refs/tags/v1", rc=1)
+        self.assertEqual(plan["blocked"], ["refs/heads/topic"])
+        self.assertNotIn("standby_sha256", plan)
+        self.assertEqual(plan["changes"][-1]["in_the_way"], "refs/heads/topic/한글")
+        opts = ["--replace", "refs/tags/v1", "--approve", plan["approval"]]
+        self.call("apply", self.src, self.dst, *opts, rc=1)
+        self.assertEqual(git(self.dst, "for-each-ref"), before)
+        text = self.call("plan", self.src, self.dst, rc=1).stdout
+        self.assertIn("BLOCKED. refs/tags/v1 tag moved", text)
+        self.assertIn("BLOCKED. refs/heads/topic cannot exist beside refs/heads/topic/한글", text)
+
+    def test_replace_is_atomic_and_never_moves_a_kept_ref(self):
+        self.apply()
+        commit(self.src, "changed")
+        git(self.src, "tag", "-f", "v1")
+        old = git(self.dst, "rev-parse", "v1")
+        kept = "refs/gitduet/kept/tags/v1/" + old[:12]
+        opts = ["--replace", "refs/tags/v1"]
+        plan = json.loads(self.call("plan", self.src, self.dst, "--json", *opts).stdout)
+        git(self.dst, "update-ref", kept, self.first)
+        before = git(self.dst, "for-each-ref")
+        self.call("apply", self.src, self.dst, "--approve", plan["approval"], *opts, rc=1)
+        self.assertEqual(git(self.dst, "for-each-ref"), before)
+        git(self.dst, "update-ref", "-d", kept)
+        lock = self.dst / "refs/heads/main.lock"
+        lock.touch()
+        before = git(self.dst, "for-each-ref")
+        self.call("apply", self.src, self.dst, "--approve", plan["approval"], *opts, rc=1)
+        self.assertEqual(git(self.dst, "for-each-ref"), before)
+
     def test_missing_source_ref_is_retained_and_reported(self):
         self.apply()
         git(self.src, "branch", "-D", "topic/한글")

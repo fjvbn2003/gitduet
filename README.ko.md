@@ -69,8 +69,44 @@ SSH 키는 에이전트로 전달하고 호스트 키를 미리 확인하세요.
 - 기존 브랜치는 공통 이력을 확인한 뒤 fast-forward만 허용합니다.
 - 대상에만 남은 참조는 삭제하지 않습니다. 이 차이는 `check`와 `verify`에서도 보입니다.
 - 이력이 갈라졌거나 기존 태그가 바뀌었거나 이름이 충돌하면 전체 적용을 거부합니다.
+  갈라진 브랜치와 바뀐 태그는 `--replace`로 지정하면 옮길 수 있습니다.
 - 확인 뒤 참조가 달라지면 새 계획이 필요합니다. 잠금에 실패하면 반영을 중단합니다.
 - 원격 쓰기와 자동 승격은 없습니다. 중단 직후에는 현재 참조를 확인한 뒤 재시도하세요.
+
+### 강제 푸시한 브랜치와 옮긴 태그 반영하기
+
+작업 브랜치 하나를 강제 푸시하면 `main`의 갱신도 함께 막힙니다. A의 변경이 의도한 것이라면
+`plan`과 `apply`에 해당 참조를 지정합니다. 여러 개면 옵션을 반복합니다.
+
+```sh
+standby=/srv/git/project.git
+bin/gitduet plan "$source_url" "$standby" --replace refs/heads/topic
+bin/gitduet apply "$source_url" "$standby" --replace refs/heads/topic --approve "$REVIEWED_PLAN"
+```
+
+참조 트랜잭션 하나에서 기존 값에 다른 이름을 붙이고 참조를 옮깁니다.
+
+```text
+replace refs/heads/topic standby e52d5fc98078… source 4d8f45473568… old value kept as refs/gitduet/kept/heads/topic/e52d5fc98078
+```
+
+기존 커밋은 B에 남고 `git gc`를 실행해도 지워지지 않습니다. `git for-each-ref refs/gitduet/kept`로
+목록을 볼 수 있습니다. `check`, `verify`, `audit`, `bundle`은 이 이름을 다루지 않으므로 번들에는
+기존 커밋이 들어가지 않습니다. 이력이 바뀌어 막힌 참조가 아니면 이 옵션을 거부합니다.
+보관한 이름을 지우는 명령은 없습니다.
+
+브랜치가 이전 커밋으로 되돌아갔을 때도 같은 메시지가 나옵니다. A를 오래된 백업에서 복원한 경우일 수 있습니다.
+이때는 B에 더 새로운 커밋이 있을 수 있으므로 `--replace`를 사용하지 마세요.
+
+B에 `topic`이 남아 있으면 `topic/v2` 브랜치를 만들 수 없습니다. Git은 한 트랜잭션에서 두 이름을
+바꿀 수 없어 `--replace`로도 처리하지 못합니다. A에서 `topic`을 의도적으로 삭제했다면
+B에서 이름을 바꾼 뒤 새 계획을 검토하세요.
+
+```sh
+old=$(git -C "$standby" rev-parse refs/heads/topic)
+git -C "$standby" update-ref "refs/gitduet/kept/heads/topic/$(printf %.12s "$old")" "$old" "" &&
+  git -C "$standby" update-ref -d refs/heads/topic "$old"
+```
 
 ## 원본이 사라졌을 때 B만 검증하기
 

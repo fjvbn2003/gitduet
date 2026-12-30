@@ -7,6 +7,14 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Add `--replace REF` to `plan` and `apply` for a branch that diverged or a tag
+  that moved on A. One force-pushed branch stopped every other ref, and no
+  command resolved it. The old value is kept as `refs/gitduet/kept/...` in the
+  same ref transaction. Without the option, such a ref still blocks the plan,
+  and approvals and saved `standby_sha256` values are unchanged.
+- `plan` prints a `BLOCKED` line with the reason for each blocked ref. For a
+  name collision it names the ref in the way. In JSON plans, an entry in
+  `changes` can have the action `replace` and add `kept` or `in_the_way`.
 - Ignore source refs that only end like a branch or tag, such as the
   `refs/original/refs/heads/main` backup left by `git filter-branch`. `plan`,
   `apply`, `verify` and `bundle` used to refuse such a source, and `check`

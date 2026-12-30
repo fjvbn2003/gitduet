@@ -77,13 +77,51 @@ Initialize it with the intended default branch and matching Git object format.
 | Source branch is newer | Check ancestry, allow a fast-forward |
 | New branch or tag | Create it at the advertised object ID |
 | Branch is gone on A | Keep B's copy and report it as retained |
-| Branch diverged, tag moved or ref path collides | Block all updates |
+| Branch diverged or tag moved | Block all updates, unless `--replace` names the ref |
+| Ref path collides with a retained name | Block all updates |
 | Either ref map or the target directory identity changed after review | Require a fresh review |
 | A ref cannot be locked | Fail preparation before committing any ref update |
 
 The approval hash binds both complete maps and the endpoints. It prevents
 applying a stale review to a different set of refs. Anyone with local write
 access can calculate it, so restrict access separately.
+
+### Accept a rebased branch or a moved tag
+
+A force-push to one topic branch also stops `main`. If the rewrite on A was
+intended, name the ref in `plan` and in `apply`. Repeat the option for more refs.
+
+```sh
+standby=/srv/git/project.git
+bin/gitduet plan "$source_url" "$standby" --replace refs/heads/topic
+bin/gitduet apply "$source_url" "$standby" --replace refs/heads/topic --approve "$REVIEWED_PLAN"
+```
+
+One ref transaction gives the old value a second name and moves the ref.
+
+```text
+replace refs/heads/topic standby e52d5fc98078… source 4d8f45473568… old value kept as refs/gitduet/kept/heads/topic/e52d5fc98078
+```
+
+The old commits stay on B and survive `git gc`. List them with
+`git for-each-ref refs/gitduet/kept`. `check`, `verify`, `audit` and `bundle`
+do not include these names, so a bundle does not carry the old commits. The
+option is refused for a ref that is not blocked by a rewrite. No command
+removes a kept name.
+
+A branch that moved back to an older commit gives the same message. That can
+mean that A was restored from an old backup. Do not use `--replace` then,
+because B may hold the newer commits.
+
+A branch `topic/v2` cannot exist beside a retained branch `topic`. Git cannot
+exchange the two names in one transaction, so `--replace` does not cover this
+case. If `topic` was deleted on A on purpose, rename it on B and review a new plan.
+
+```sh
+old=$(git -C "$standby" rev-parse refs/heads/topic)
+git -C "$standby" update-ref "refs/gitduet/kept/heads/topic/$(printf %.12s "$old")" "$old" "" &&
+  git -C "$standby" update-ref -d refs/heads/topic "$old"
+```
 
 ## Can I trust B if the source is offline?
 
@@ -162,7 +200,7 @@ There is no automatic failover or remote write operation.
   policy, hooks and the choice of HEAD separately. Use trusted sources.
   A valid history can still contain unwanted code or secrets.
 - A retained ref makes `check` and `verify` report drift even after success.
-  Resolve policy differences manually. No command prunes the standby.
+  Resolve retained refs manually. No command prunes the standby.
 
 Run `make check` to exercise failures plus full SHA-1 and SHA-256 bundle drills.
 [Observed on two VMs](tests/two-guest.json) · [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [MIT-0](LICENSE)

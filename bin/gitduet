@@ -20,6 +20,7 @@ VERSION = "0.2.0"
 OID = re.compile("[0-9a-f]{40}|[0-9a-f]{64}")
 PREFIX = ("refs/heads/", "refs/tags/")
 SPEC = ["refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
+KEPT = "refs/gitduet/kept/"
 MAX_REFS = 50000
 
 
@@ -309,7 +310,12 @@ def audit(git, args):
     return 0 if verified else 1
 
 
-def compare(git, repo, source, remote, dest, current):
+def kept_ref(ref, old):
+    # The object ID comes last, so kept values of topic and topic/v2 can coexist.
+    return KEPT + ref[len("refs/") :] + "/" + old[:12]
+
+
+def compare(git, repo, source, remote, dest, current, replace=()):
     create = sorted(set(remote) - set(current))
     retain = sorted(set(current) - set(remote))
     blocked = []
@@ -325,37 +331,50 @@ def compare(git, repo, source, remote, dest, current):
         else:
             blocked.append(name)
     # Reject file/directory ref conflicts with names retained on the standby.
+    collisions = {}
     names = set(remote) | set(current)
     for ref in create:
         parent = ref.rsplit("/", 1)[0]
         while parent.count("/") >= 2:
             if parent in names:
-                blocked.append(ref)
+                collisions[ref] = parent
             parent = parent.rsplit("/", 1)[0]
     for ref in retain:
         parent = ref.rsplit("/", 1)[0]
         while parent.count("/") >= 2:
             if parent in remote:
-                blocked.append(parent)
+                collisions[parent] = ref
             parent = parent.rsplit("/", 1)[0]
+    replace = sorted(set(replace))
+    for ref in replace:
+        if ref not in blocked or ref in collisions:
+            raise Refused("--replace is only for a branch that diverged or a tag that moved in this plan")
     identity = dest.stat()
     # Include both complete maps, including refs that will not change.
     state = ["gitduet-v1", source, remote, str(dest), identity.st_dev, identity.st_ino, current]
+    if replace:
+        state.append(["replace", {ref: kept_ref(ref, current[ref]) for ref in replace}])
     approval = hashlib.sha256(
         json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    blocked = sorted(set(blocked))
+    blocked = sorted((set(blocked) - set(replace)) | set(collisions))
     create = sorted(set(create) - set(blocked))
-    actions = dict(create=create, advance=advance, retain=retain, blocked=blocked)
+    actions = dict(create=create, advance=advance, replace=replace, retain=retain, blocked=blocked)
     changes = [
         dict(action=action, ref=ref, current=current.get(ref), source=remote.get(ref))
         for action, names in actions.items()
         for ref in names
     ]
+    for change in changes:
+        ref = change["ref"]
+        if change["action"] == "replace":
+            change["kept"] = kept_ref(ref, current[ref])
+        elif ref in collisions:
+            change["in_the_way"] = collisions[ref]
     return dict(schema=1, tool="gitduet", **actions, changes=changes, approval=approval)
 
 
-def update(git, dest, repo, source, advertised_refs, current, review):
+def update(git, dest, repo, source, advertised_refs, current, review, replace):
     fetch(git, dest, repo, advertised_refs)
     if local(git, dest, True) != current or advertised(git, source) != advertised_refs:
         raise Refused("refs changed during transfer. Review a new plan")
@@ -367,6 +386,13 @@ def update(git, dest, repo, source, advertised_refs, current, review):
         if old is None:
             changes.append("create %s %s" % (ref, new))
         elif new is not None and new != old:
+            if ref in replace:
+                kept = kept_ref(ref, old)
+                found, value = git.run(dest, "show-ref", "--verify", "--hash", kept, allow=(0, 1, 128))
+                if found == 0 and value.strip().decode() != old:
+                    raise Refused("another object already uses the name for the kept value")
+                changes.append("%s %s %s" % ("create" if found else "verify", kept, old))
+                changes.append("option no-deref")
             changes.append("update %s %s %s" % (ref, new, old))
         else:
             changes.append("verify %s %s" % (ref, old))
@@ -511,12 +537,13 @@ def perform(args):
                 raise Refused("branch or tag IDs differ. Review a fresh plan")
             print("Verified %d branch and tag refs and their Git objects" % len(refs))
             return 0
-        plan = compare(git, repo, source, refs, dest, current)
+        plan = compare(git, repo, source, refs, dest, current, args.replace)
         if not plan["blocked"]:
             plan["standby_sha256"] = checkpoint(fmt, {**current, **refs})
         if args.cmd == "plan":
             if args.json:
-                print(json.dumps(plan, sort_keys=True))
+                # duet-lab refuses unknown fields. The changes list has the replaced refs.
+                print(json.dumps({k: v for k, v in plan.items() if k != "replace"}, sort_keys=True))
             else:
                 for change in plan["changes"]:
                     print(
@@ -526,7 +553,14 @@ def perform(args):
                         change["current"] or "-",
                         "source",
                         change["source"] or "-",
+                        *(["old value kept as", change["kept"]] if "kept" in change else []),
                     )
+                for change in plan["changes"]:
+                    if "in_the_way" in change:
+                        print("BLOCKED.", change["ref"], "cannot exist beside", change["in_the_way"])
+                    elif change["action"] == "blocked":
+                        kind = "tag moved" if change["ref"].startswith("refs/tags/") else "branch diverged or moved back"
+                        print("BLOCKED.", change["ref"], kind + ". Review it, then see --replace")
                 if not plan["blocked"]:
                     print("Standby SHA-256", plan["standby_sha256"])
                     print("Approval", plan["approval"])
@@ -535,12 +569,14 @@ def perform(args):
             raise Refused("tag rewrite, branch divergence or name conflict. No refs updated")
         if args.approve != plan["approval"]:
             raise Refused("reviewed plan has expired because an endpoint or ref differs")
-        if plan["create"] or plan["advance"]:
-            update(git, dest, repo, source, refs, current, args.approve)
+        if plan["create"] or plan["advance"] or plan["replace"]:
+            update(git, dest, repo, source, refs, current, args.approve, plan["replace"])
         print(
             "Created %d, advanced %d, retained %d"
             % (len(plan["create"]), len(plan["advance"]), len(plan["retain"]))
         )
+        if plan["replace"]:
+            print("Replaced %d, old values kept under %s" % (len(plan["replace"]), KEPT))
         return 0
 
 
@@ -569,6 +605,14 @@ def main():
         cmd.add_argument("--timeout", default=300, type=int, help="total Git command budget in seconds")
         if name not in ("bundle", "verify-bundle"):
             cmd.add_argument("target", help="existing dedicated local bare repository")
+        if name in ("plan", "apply"):
+            cmd.add_argument(
+                "--replace",
+                action="append",
+                default=[],
+                metavar="REF",
+                help="accept this diverged branch or moved tag and keep its old value under " + KEPT,
+            )
         if name == "apply":
             cmd.add_argument("--approve", required=True, help="reviewed plan digest")
         if name == "bundle":

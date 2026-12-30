@@ -1,6 +1,7 @@
 """Exercise a Git bundle as an offline recovery point and simulate branch drift."""
 
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -57,6 +58,16 @@ def exercise(format_name):
         cli("apply", src, mirror, "--approve", denied["approval"], status=1)
         if git(mirror, "branch", "--list", "extra") or git(mirror, "rev-parse", "release/1^{}") != old:
             raise RuntimeError("conflict allowed a partial update")
+        # On a copy of the standby, accept the moved tag and keep the old one.
+        moved = root / "moved.git"
+        shutil.copytree(mirror, moved)
+        opts = ["--replace", "refs/tags/release/1"]
+        accepted = json.loads(cli("plan", src, moved, *opts, "--json"))
+        cli("apply", src, moved, *opts, "--approve", accepted["approval"])
+        cli("verify", src, moved)
+        kept = accepted["changes"][1]["kept"]
+        if git(moved, "rev-parse", kept) != git(mirror, "rev-parse", "release/1"):
+            raise RuntimeError("the replaced tag was not kept")
         bundle.unlink()
         src.rename(root / "offline")
         checkpoint = fresh["standby_sha256"]
@@ -67,7 +78,7 @@ def exercise(format_name):
         cli(*args, status=1)
         print(
             format_name,
-            "bundle, verified restore, stale approval, fast-forward, tag refusal and offline audit passed",
+            "bundle, verified restore, stale approval, fast-forward, tag refusal, kept tag and offline audit passed",
         )
 
 
