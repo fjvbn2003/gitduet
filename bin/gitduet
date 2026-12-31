@@ -8,7 +8,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,15 +24,113 @@ PREFIX = ("refs/heads/", "refs/tags/")
 SPEC = ["refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
 KEPT = "refs/gitduet/kept/"
 MAX_REFS = 50000
+DAY = 86400
+# git fsck names the type of an object, git fetch does not.
+REPORT = re.compile(r"error(?:: | in )(object|commit|tree|blob|tag) ([0-9a-f]{40,64}): ([A-Za-z]{1,40}): .*")
+# Old tools wrote these. They do not change which files or commits an object refers to.
+ACCEPTABLE = {
+    "badDate",
+    "badDateOverflow",
+    "badEmail",
+    "badName",
+    "badTimezone",
+    "missingEmail",
+    "missingNameBeforeEmail",
+    "missingSpaceBeforeDate",
+    "missingSpaceBeforeEmail",
+    "zeroPaddedDate",
+    "zeroPaddedFilemode",
+}
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOPPED = []
+HELD = []
+PRIVATE = []
 
 
 class Refused(Exception):
     """A diagnostic suitable for logs, without a path, URL or remote output."""
 
 
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP. Unwind so that Git ends and the private copy is removed."""
+
+
+def stop(signum, _):
+    STOPPED.append(signum)
+    if not HELD:
+        unwind()
+
+
+def unwind():
+    # A second signal must not interrupt the cleanup.
+    for name in STOP_SIGNALS:
+        # Python prints an error if a pending signal finds SIG_IGN here.
+        signal.signal(name, lambda *_: None)
+    raise Stopped()
+
+
+@contextlib.contextmanager
+def held():
+    """Finish a step that must not be cut in half, then act on a signal."""
+    HELD.append(True)
+    try:
+        yield
+    finally:
+        HELD.pop()
+        if STOPPED and not HELD:
+            unwind()
+
+
+def private_copy(**place):
+    with held():
+        copy = tempfile.TemporaryDirectory(**place)
+        PRIVATE.append(copy.name)
+    return copy
+
+
+def remove_private():
+    # The directory is still there if a signal interrupted its first removal.
+    for path in PRIVATE:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def finish_stopped():
+    remove_private()
+    with contextlib.suppress(OSError):  # the terminal or the reader of stderr may be gone
+        print(
+            "gitduet: stopped by a signal. Check the current refs and any --out file before retrying",
+            file=sys.stderr,
+        )
+    # Keep the usual exit status for a stopped process.
+    signal.signal(STOPPED[0], signal.SIG_DFL)
+    os.kill(os.getpid(), STOPPED[0])
+    os._exit(128 + STOPPED[0])  # the first process in a container ignores its own signal
+
+
+def report_leftovers(directory):
+    """SIGKILL and power loss leave a copy. No run lasts longer than the maximum --timeout."""
+    found = []
+    for path in directory.glob(".gitduet-*"):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and time.time() - info.st_mtime > DAY:
+            found.append(path.name)
+    if found:
+        print(
+            "gitduet: unfinished copies older than one day beside --out: %d, for example %s. "
+            "Inspect and remove them" % (len(found), min(found)),
+            file=sys.stderr,
+        )
+
+
 class Git:
-    def __init__(self, timeout):
+    def __init__(self, timeout, accept=()):
         self.deadline = time.monotonic() + timeout
+        self.accept = sorted(set(accept))
+        self.accepted = set()
+        self.errors = []
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(
             GIT_TERMINAL_PROMPT="0",
@@ -42,16 +142,19 @@ class Git:
             LC_ALL="C",
         )
 
-    def run(self, repo, *args, stdin=None, allow=(0,)):
+    def run(self, repo, *args, stdin=None, allow=(0,), config=()):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise Refused("operation timed out")
+        # Not every Git version can skip one object while it receives a bundle. With an
+        # accepted object, the full fsck of the private copy checks every object instead.
+        receive = "false" if self.accept else "true"
         command = [
             "git",
             "-c",
             "core.hooksPath=" + os.devnull,
             "-c",
-            "fetch.fsckObjects=true",
+            "fetch.fsckObjects=" + receive,
             "-c",
             "gc.auto=0",
             "-c",
@@ -63,34 +166,55 @@ class Git:
             "-c",
             "fetch.pruneTags=false",
             "-c",
-            "transfer.fsckObjects=true",
+            "transfer.fsckObjects=" + receive,
+            *(x for setting in config for x in ("-c", setting)),
             "-C",
             str(repo),
             *map(str, args),
         ]
-        p = subprocess.Popen(
-            command,
-            env=self.env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        p = None
         try:
-            out, _ = p.communicate(stdin, timeout=remaining)
+            with held():
+                p = subprocess.Popen(
+                    command,
+                    env=self.env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                )
+            out, err = p.communicate(stdin, timeout=remaining)
         except BaseException as exc:
+            if p is None:
+                raise
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.communicate()
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise Refused("Git timed out. Check the current refs before retrying") from exc
             raise
+        self.errors = err.decode("utf-8", "replace").splitlines()
         if p.returncode not in allow:
+            found = [m.groups() for m in map(REPORT.fullmatch, self.errors) if m]
+            if found and args[0] == "fetch":
+                raise Refused(malformed(found))
             raise Refused(
                 "git %s failed (exit %d). Check permissions, refs and object integrity"
                 % (args[0], p.returncode)
             )
         return p.returncode, out
+
+
+def malformed(found):
+    rows = sorted(set(found))
+    text = ["Git refused malformed objects. Review them, then see --accept-object"]
+    for kind, oid, problem in rows[:20]:
+        text.append("  %s %s %s" % (kind, oid, problem))
+        if problem not in ACCEPTABLE:
+            text[-1] += " (cannot be accepted)"
+    if len(rows) > 20:
+        text.append("  and %d more" % (len(rows) - 20))
+    return "\n".join(text)
 
 
 def path_of(value):
@@ -223,7 +347,43 @@ def validate_source(git, source, dest=None):
 
 
 def fsck(git, repo, full=True):
-    git.run(repo, "fsck", "--no-dangling", "--full" if full else "--connectivity-only", "--strict")
+    # A malformed object sets bit 1, or bit 4 when it is in a pack. A damaged pack also
+    # sets bit 4 and prints other errors. Missing objects set another bit.
+    known = set()
+    while True:
+        status, _ = git.run(
+            repo,
+            "fsck",
+            "--no-dangling",
+            "--full" if full else "--connectivity-only",
+            "--strict",
+            allow=(0, 1, 4, 5),
+            config=["fsck.%s=ignore" % problem for problem in sorted(known)],
+        )
+        if status == 0:
+            return
+        found = []
+        for line in git.errors:
+            match = REPORT.fullmatch(line)
+            if match:
+                found.append(match.groups())
+            elif not line.startswith(("warning in ", "notice: ")):
+                found.clear()
+                break
+        problems = {x[2] for x in found}
+        if not problems - known:
+            raise Refused(
+                "git fsck failed (exit %d). Check permissions, refs and object integrity" % status
+            )
+        refused = [x for x in found if x[1] not in git.accept or x[2] not in ACCEPTABLE]
+        if refused:
+            raise Refused(malformed(refused))
+        for item in sorted(set(found) - git.accepted):
+            print("gitduet: accepted %s %s with %s" % item, file=sys.stderr)
+            git.accepted.add(item)
+        # Git stops at the first problem in a commit or tag. This run has shown that no other
+        # object has these problems, so ignore them once to see what is behind them.
+        known |= problems
 
 
 def fetch(git, repo, source, refs=None):
@@ -354,6 +514,8 @@ def compare(git, repo, source, remote, dest, current, replace=()):
     state = ["gitduet-v1", source, remote, str(dest), identity.st_dev, identity.st_ino, current]
     if replace:
         state.append(["replace", {ref: kept_ref(ref, current[ref]) for ref in replace}])
+    if git.accept:
+        state.append(["accept", git.accept])
     approval = hashlib.sha256(
         json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -375,7 +537,8 @@ def compare(git, repo, source, remote, dest, current, replace=()):
 
 
 def update(git, dest, repo, source, advertised_refs, current, review, replace):
-    fetch(git, dest, repo, advertised_refs)
+    with held():  # a killed Git would leave a partial pack in the standby
+        fetch(git, dest, repo, advertised_refs)
     if local(git, dest, True) != current or advertised(git, source) != advertised_refs:
         raise Refused("refs changed during transfer. Review a new plan")
     changes = ["start"]
@@ -397,14 +560,15 @@ def update(git, dest, repo, source, advertised_refs, current, review, replace):
         else:
             changes.append("verify %s %s" % (ref, old))
     changes.extend(["prepare", "commit", ""])
-    git.run(
-        dest,
-        "update-ref",
-        "--stdin",
-        "-m",
-        "gitduet " + review[:12],
-        stdin="\n".join(changes).encode("utf-8"),
-    )
+    with held():
+        git.run(
+            dest,
+            "update-ref",
+            "--stdin",
+            "-m",
+            "gitduet " + review[:12],
+            stdin="\n".join(changes).encode("utf-8"),
+        )
     if local(git, dest, True) != {**current, **advertised_refs}:
         raise Refused("standby changed during commit. Inspect both sides")
     fsck(git, dest)
@@ -425,7 +589,7 @@ def bundle(git, args, source):
         sha = digest(Path(source))
         if args.expect_sha256 and sha != args.expect_sha256:
             raise Refused("bundle differs from the reviewed digest")
-        with tempfile.TemporaryDirectory() as d:
+        with private_copy() as d:
             _, refs, _ = stage(git, Path(d), source)
         if sha != digest(Path(source)):
             raise Refused("bundle changed during verification")
@@ -439,7 +603,8 @@ def bundle(git, args, source):
             ).resolve()
             if gitdir in out.resolve().parents:
                 raise Refused("store the bundle outside the source Git directory")
-        with tempfile.TemporaryDirectory(dir=out.parent, prefix=".gitduet-") as d:
+        report_leftovers(out.parent)
+        with private_copy(dir=out.parent, prefix=".gitduet-") as d:
             root = Path(d)
             repo, refs, _ = stage(git, root, source)
             tmp = root / "refs.bundle"
@@ -511,7 +676,7 @@ def health(git, args):
 
 
 def perform(args):
-    git = Git(args.timeout)
+    git = Git(args.timeout, getattr(args, "accept_object", ()))
     if args.cmd == "check":
         return health(git, args)
     if args.cmd == "audit":
@@ -522,7 +687,7 @@ def perform(args):
         return bundle(git, args, source)
     dest = path_of(args.target)
     validate_source(git, source, dest)
-    with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as cleanup:
+    with private_copy() as d, contextlib.ExitStack() as cleanup:
         if args.cmd == "apply":
             fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             cleanup.callback(os.close, fd)
@@ -613,6 +778,14 @@ def main():
                 metavar="REF",
                 help="accept this diverged branch or moved tag and keep its old value under " + KEPT,
             )
+        if name != "check":
+            cmd.add_argument(
+                "--accept-object",
+                action="append",
+                default=[],
+                metavar="ID",
+                help="accept this old object although its dates, identities or file modes are malformed",
+            )
         if name == "apply":
             cmd.add_argument("--approve", required=True, help="reviewed plan digest")
         if name == "bundle":
@@ -625,7 +798,7 @@ def main():
             if name == "check":
                 fmt.add_argument("--prometheus", action="store_true")
     args = p.parse_args()
-    if not 1 <= args.timeout <= 86400:
+    if not 1 <= args.timeout <= DAY:
         p.error("--timeout must be 1 to 86400 seconds")
     if (
         args.cmd == "audit"
@@ -633,21 +806,39 @@ def main():
         and not re.fullmatch(r"refs/heads/[^\s\x00-\x1f\x7f]+", args.expect_head)
     ):
         p.error("--expect-head requires a full refs/heads/... reference")
+    if not all(OID.fullmatch(value) for value in getattr(args, "accept_object", ())):
+        p.error("--accept-object requires a full lowercase object ID")
     for label in ("approve", "expect_sha256"):
         value = getattr(args, label, None)
         if value is not None and not re.fullmatch("[a-f0-9]{64}", value):
             p.error("expected 64 lowercase SHA-256 hex digits")
+    if args.cmd not in ("check", "audit"):
+        for name in STOP_SIGNALS:
+            if signal.getsignal(name) != signal.SIG_IGN:  # keep nohup working
+                signal.signal(name, stop)
     try:
         return perform(args)
     except Refused as exc:
         print("gitduet:", exc, file=sys.stderr)
+    except Stopped:
+        pass
     except (OSError, ValueError, RuntimeError):
         print(
             "gitduet: cannot read the repository, validate the refs or reserve the destination",
             file=sys.stderr,
         )
+    finally:
+        remove_private()
+        if STOPPED:
+            finish_stopped()
+        for name in STOP_SIGNALS:
+            if signal.getsignal(name) is stop:  # nothing is left to remove
+                signal.signal(name, signal.SIG_DFL)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Stopped:  # the signal came while main() was returning
+        finish_stopped()

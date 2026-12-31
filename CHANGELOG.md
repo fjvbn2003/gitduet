@@ -7,6 +7,20 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Name the object and the problem when Git refuses a malformed object. `plan`
+  and `bundle` used to print only `git fetch failed (exit 128)`.
+- Add `--accept-object ID` to `plan`, `apply`, `verify`, `audit`, `bundle` and
+  `verify-bundle`. One old commit with a malformed time zone stopped the whole
+  repository, and `fsck` settings on B had no effect. The option covers malformed
+  names, emails, dates and time zones and zero-padded file modes in the named
+  objects only. Git reports only the first problem in a commit or tag, so the
+  check is repeated until no other problem is left. Without the option, approvals
+  and saved `standby_sha256` values are unchanged.
+- Remove the private copy when a command gets `SIGTERM` or `SIGHUP`. A job stopped
+  by `timeout` left a copy of up to the full history in `TMPDIR` or beside `--out`
+  each time. The exit status is unchanged. A signal that the caller ignores, for
+  example with `nohup`, stays ignored. A Git step that writes to B finishes before
+  the command ends. `bundle` names a copy left by `SIGKILL` that is older than a day.
 - Add `--replace REF` to `plan` and `apply` for a branch that diverged or a tag
   that moved on A. One force-pushed branch stopped every other ref, and no
   command resolved it. The old value is kept as `refs/gitduet/kept/...` in the

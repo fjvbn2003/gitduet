@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_mirror import TOOL, commit, git
+from test_mirror import TOOL, commit, git, old_commit
 
 
 def cli(*args, status=0):
@@ -68,6 +68,21 @@ def exercise(format_name):
         kept = accepted["changes"][1]["kept"]
         if git(moved, "rev-parse", kept) != git(mirror, "rev-parse", "release/1"):
             raise RuntimeError("the replaced tag was not kept")
+        # An old commit with a malformed time zone is copied only when it is named.
+        past, archive, copy = root / "past", root / "archive.git", root / "past.bundle"
+        shutil.copytree(src, past)
+        shutil.copytree(mirror, archive)
+        git(past, "tag", "-f", "release/1", git(mirror, "rev-parse", "release/1"))
+        malformed = old_commit(past, git(past, "rev-parse", "main^{tree}"))
+        git(past, "branch", "imported", malformed)
+        cli("plan", past, archive, status=1)
+        opts = ["--accept-object", malformed]
+        accepted = json.loads(cli("plan", past, archive, *opts, "--json"))
+        cli("apply", past, archive, *opts, "--approve", accepted["approval"])
+        cli("verify", past, archive, *opts)
+        cli("bundle", archive, "--out", copy, *opts)
+        cli("verify-bundle", copy, *opts)
+        cli("verify-bundle", copy, status=1)
         bundle.unlink()
         src.rename(root / "offline")
         checkpoint = fresh["standby_sha256"]
@@ -78,7 +93,7 @@ def exercise(format_name):
         cli(*args, status=1)
         print(
             format_name,
-            "bundle, verified restore, stale approval, fast-forward, tag refusal, kept tag and offline audit passed",
+            "bundle, verified restore, stale approval, fast-forward, tag refusal, kept tag, accepted old commit and offline audit passed",
         )
 
 

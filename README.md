@@ -123,6 +123,43 @@ git -C "$standby" update-ref "refs/gitduet/kept/heads/topic/$(printf %.12s "$old
   git -C "$standby" update-ref -d refs/heads/topic "$old"
 ```
 
+### Accept an old malformed object
+
+Old tools wrote commits and trees that Git still copies but `git fsck --strict`
+refuses. One such object stops `plan`, `apply`, `verify`, `audit` and `bundle`
+for the whole repository. The error names it.
+
+```text
+gitduet: Git refused malformed objects. Review them, then see --accept-object
+  object eb571d90d2e308e8746d9fc12ec2308e546e4b21 badTimezone
+```
+
+The first run names one object. After you accept it, the next run lists the
+others, up to 20. Inspect each one with `git cat-file -p ID` on A. Record its
+full ID with the reason, then pass it to every command that reads the objects.
+
+```sh
+old=eb571d90d2e308e8746d9fc12ec2308e546e4b21
+bin/gitduet plan "$source_url" "$standby" --accept-object "$old"
+bin/gitduet apply "$source_url" "$standby" --accept-object "$old" --approve "$REVIEWED_PLAN"
+bin/gitduet verify "$source_url" "$standby" --accept-object "$old"
+bin/gitduet audit "$standby" --accept-object "$old" --expect-sha256 "$SAVED_STANDBY_SHA256"
+bin/gitduet bundle "$standby" --accept-object "$old" --out recovery.bundle
+bin/gitduet verify-bundle recovery.bundle --accept-object "$old"
+```
+
+Repeat the option for more objects. Each command prints the accepted objects
+on stderr. The approval covers the list. The value of `standby_sha256` does not
+depend on it. `check` needs no option.
+
+The option accepts a malformed name, email, date or time zone in a commit or
+tag, and `zeroPaddedFilemode` in a tree. Any other problem still stops the
+command, also in an accepted object, for example a tree entry named `.git`.
+Git reports only the first problem in a commit or tag, so the check is repeated
+until no other problem is left.
+All other objects get the same `git fsck --full --strict`. With this option the
+check runs in the private copy after the transfer instead of during it.
+
 ## Can I trust B if the source is offline?
 
 Keep `standby_sha256` from an unblocked `plan --json` with the reviewed
@@ -193,6 +230,16 @@ There is no automatic failover or remote write operation.
   outcome. Inspect the refs before retrying. Readers can observe individual
   ref writes at different times. Keep B private during changes, use a single
   writer and avoid concurrent garbage collection.
+- On `SIGTERM` or `SIGHUP`, for example from `timeout`, a command stops Git,
+  removes its private copy and ends with that signal. If `apply` is already
+  writing to B, that Git step finishes first. The refs are then all old or all
+  new. Check them before retrying. By default `systemctl stop` also signals Git
+  itself, which can leave a partial `objects/pack/tmp_pack_*` file in B. Set
+  `KillMode=mixed` in the service so that only gitduet gets the signal.
+- `SIGKILL` and power loss leave the private copy, which can hold the full
+  history. `bundle` keeps it in `.gitduet-*` beside `--out`. The next `bundle`
+  into that directory names one that is older than a day and deletes nothing.
+  The other commands use `TMPDIR`.
 - Only branches, tags and the Git objects they reach are included. Refs outside
   `refs/heads/` and `refs/tags/` are ignored, for example the `refs/original/`
   backup that `git filter-branch` leaves on A. Capture

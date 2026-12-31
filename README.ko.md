@@ -108,6 +108,40 @@ git -C "$standby" update-ref "refs/gitduet/kept/heads/topic/$(printf %.12s "$old
   git -C "$standby" update-ref -d refs/heads/topic "$old"
 ```
 
+### 형식이 어긋난 오래된 객체 받아들이기
+
+오래된 도구가 만든 커밋이나 트리 중에는 Git이 복사는 하지만 `git fsck --strict`가 거부하는 것이 있습니다.
+이런 객체가 하나라도 있으면 저장소 전체의 `plan`, `apply`, `verify`, `audit`, `bundle`이 멈춥니다.
+오류에 해당 객체가 표시됩니다.
+
+```text
+gitduet: Git refused malformed objects. Review them, then see --accept-object
+  object eb571d90d2e308e8746d9fc12ec2308e546e4b21 badTimezone
+```
+
+처음에는 하나만 표시되고, 그 객체를 지정하면 다음 실행에서 나머지를 20개까지 보여 줍니다.
+A에서 `git cat-file -p ID`로 내용을 확인하고 전체 ID와 이유를 기록하세요. 그런 다음 객체를 읽는
+모든 명령에 같은 ID를 지정합니다.
+
+```sh
+old=eb571d90d2e308e8746d9fc12ec2308e546e4b21
+bin/gitduet plan "$source_url" "$standby" --accept-object "$old"
+bin/gitduet apply "$source_url" "$standby" --accept-object "$old" --approve "$REVIEWED_PLAN"
+bin/gitduet verify "$source_url" "$standby" --accept-object "$old"
+bin/gitduet audit "$standby" --accept-object "$old" --expect-sha256 "$SAVED_STANDBY_SHA256"
+bin/gitduet bundle "$standby" --accept-object "$old" --out recovery.bundle
+bin/gitduet verify-bundle recovery.bundle --accept-object "$old"
+```
+
+객체가 여러 개면 옵션을 반복합니다. 받아들인 객체는 실행할 때마다 표준 오류에 출력합니다.
+승인값에는 이 목록이 들어가고 `standby_sha256` 값은 목록과 관계없습니다. `check`에는 옵션이 필요 없습니다.
+
+커밋과 태그에서 형식이 어긋난 이름, 이메일, 날짜, 시간대와 트리의 `zeroPaddedFilemode`만 받아들입니다.
+지정한 객체라도 `.git`이라는 이름의 트리 항목처럼 다른 문제가 있으면 멈춥니다. Git은 커밋과 태그에서
+첫 번째 문제만 알려 주므로 남은 문제가 없을 때까지 검사를 반복합니다. 나머지 객체는 모두 같은
+`git fsck --full --strict` 검사를 받습니다. 이 옵션을 쓰면 전송 중이 아니라 전송이 끝난 뒤
+작업용 사본에서 검사합니다.
+
 ## 원본이 사라졌을 때 B만 검증하기
 
 차단된 변경이 없는 `plan --json`의 `standby_sha256`을 저장소 식별 정보, 검토 시각,
@@ -163,6 +197,17 @@ bin/gitduet plan "$demo/recovery.bundle" "$demo/restored.git"
 
 객체 전송 뒤 하나의 참조 트랜잭션을 준비합니다. 동시 읽기에서는 서로 다른 시점의
 값이 보일 수 있습니다. B는 단일 쓰기 주체만 접근하게 하고 작업 중 GC를 피하세요.
+
+`timeout` 등이 보내는 `SIGTERM`이나 `SIGHUP`을 받으면 Git을 멈추고 작업용 사본을 지운 뒤 그 신호로
+종료합니다. `apply`가 이미 B에 쓰고 있으면 그 Git 단계는 끝까지 마칩니다. 이때 참조는 모두 이전 값이거나
+모두 새 값입니다. 다시 실행하기 전에 확인하세요. `systemctl stop`은 기본 설정에서 Git에도 직접 신호를
+보내므로 B에 쓰다 만 `objects/pack/tmp_pack_*` 파일이 남을 수 있습니다. 서비스에 `KillMode=mixed`를
+지정하면 gitduet만 신호를 받습니다.
+
+`SIGKILL`을 받거나 전원이 꺼지면 작업용 사본이 남습니다. 전체 이력이 들어 있을 수 있습니다.
+`bundle`은 `--out` 옆의 `.gitduet-*` 디렉터리를 사용합니다. 같은 디렉터리에 출력하는 다음 `bundle`에서
+하루가 지난 것이 있으면 이름을 알려 주고 지우지는 않습니다. 다른 명령은 `TMPDIR`을 사용합니다.
+
 `refs/heads/`와 `refs/tags/` 밖의 참조는 무시합니다. `git filter-branch`가 A에 남기는
 `refs/original/` 백업도 여기에 해당합니다.
 LFS, 서브모듈 원본, HEAD 선택, 노트, 접근 권한과 호스팅 정보는 별도로 백업하세요.

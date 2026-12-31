@@ -4,8 +4,12 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +37,20 @@ def git(repo, *args):
             GIT_COMMITTER_EMAIL="test@example.invalid",
         ),
     ).strip()
+
+
+def store(repo, kind, data):
+    """Write an object that Git itself would refuse to create."""
+    command = ["git", "-C", str(repo), "hash-object", "-t", kind, "-w", "--stdin", "--literally"]
+    return subprocess.run(command, input=data, capture_output=True, check=True).stdout.decode().strip()
+
+
+def old_commit(repo, tree, when="1300000000 +051800", parent=None):
+    """The default time zone is malformed."""
+    who = "Old Tool <old@example.invalid> "
+    rows = ["tree " + tree, *(["parent " + parent] if parent else [])]
+    rows += ["author " + who + when, "committer " + who + "1300000000 +0000", "", "imported", ""]
+    return store(repo, "commit", "\n".join(rows).encode())
 
 
 def commit(repo, text):
@@ -514,3 +532,188 @@ class Mirror(unittest.TestCase):
         git(self.root, "clone", "--quiet", "--depth=1", self.src.as_uri(), shallow)
         self.call("plan", shallow, self.dst, rc=1)
         self.assertEqual(self.refs(), "")
+
+    def test_malformed_object_is_named_and_accepted_only_by_its_id(self):
+        blob = git(self.src, "rev-parse", "main:data")
+        folder = store(self.src, "tree", b"100644 data\0" + bytes.fromhex(blob))
+        tree = store(self.src, "tree", b"040000 folder\0" + bytes.fromhex(folder))
+        first = old_commit(self.src, tree)
+        git(self.src, "branch", "imported", old_commit(self.src, tree, "1300000001 +0000", first))
+        both = {"commit " + first + " badTimezone", "tree " + tree + " zeroPaddedFilemode"}
+
+        def options(*ids):
+            return [x for value in ids for x in ("--accept-object", value)]
+
+        for args in (["plan", self.src, self.dst], ["bundle", self.src, "--out", self.bundle]):
+            error = self.call(*args, rc=1).stderr
+            # git fetch stops at the first one and does not name its type.
+            self.assertTrue(any("object " + x.split(" ", 1)[1] in error for x in both), error)
+            self.assertNotIn("permissions", error)
+            # The next review lists every other one.
+            error = self.call(*args, *options(self.first), rc=1).stderr
+            self.assertTrue(all(x in error for x in both), error)
+            error = self.call(*args, *options(first), rc=1).stderr
+            self.assertIn("tree " + tree, error)
+            self.assertNotIn(first, error)
+        accept = options(tree, first)
+        self.assertEqual(self.refs(), "")
+        p = self.call("plan", self.src, self.dst, "--json", *accept)
+        self.assertEqual({x[len("gitduet: accepted ") :].replace(" with", "") for x in p.stderr.splitlines()}, both)
+        plan = json.loads(p.stdout)
+        fields = "schema tool advance blocked changes create retain standby_sha256 approval"
+        self.assertEqual(set(plan), set(fields.split()))
+        self.assertEqual(json.loads(self.call("plan", self.src, self.dst, "--json", *options(first, tree)).stdout), plan)
+        apply = ["apply", self.src, self.dst, "--approve", plan["approval"]]
+        self.call(*apply, rc=1)
+        self.call(*apply, *accept, *options(self.first), rc=1)
+        self.assertEqual(self.refs(), "")
+        self.call(*apply, *accept)
+        self.assertTrue(json.loads(self.call("check", self.src, self.dst, "--json").stdout)["healthy"])
+        self.assertIn(first, self.call("verify", self.src, self.dst, rc=1).stderr)
+        self.call("verify", self.src, self.dst, *accept)
+        self.assertIn("commit " + first, self.audit(plan["standby_sha256"], rc=1).stderr)
+        self.audit(plan["standby_sha256"], *accept)
+        self.call("bundle", self.dst, "--out", self.bundle, *accept)
+        self.call("verify-bundle", self.bundle, rc=1)
+        self.call("verify-bundle", self.bundle, *accept)
+        self.call("plan", self.src, self.dst, *options(first[:12]), rc=2)
+
+    def test_an_accepted_id_does_not_cover_an_unsafe_tree_or_missing_data(self):
+        blob = git(self.src, "rev-parse", "main:data")
+        unsafe = store(self.src, "tree", b"100644 .git\0" + bytes.fromhex(blob))
+        tip = old_commit(self.src, unsafe)
+        git(self.src, "branch", "imported", tip)
+        accept = ["--accept-object", unsafe, "--accept-object", tip]
+        error = self.call("plan", self.src, self.dst, *accept, rc=1).stderr
+        self.assertIn("tree " + unsafe + " hasDotgit (cannot be accepted)", error)
+        self.assertNotIn("commit " + tip, error)
+        git(self.src, "branch", "-f", "imported", self.first)
+        tip = old_commit(self.src, git(self.src, "rev-parse", "main^{tree}"))
+        git(self.src, "branch", "-f", "imported", tip)
+        accept = ["--accept-object", tip]
+        plan = json.loads(self.call("plan", self.src, self.dst, "--json", *accept).stdout)
+        self.call("apply", self.src, self.dst, "--approve", plan["approval"], *accept)
+        self.audit(plan["standby_sha256"], *accept)
+        # Git gives a malformed object in a pack and a damaged pack the same exit status.
+        git(self.dst, "repack", "-adq")
+        self.audit(plan["standby_sha256"], *accept)
+        pack = next((self.dst / "objects/pack").glob("*.pack"))
+        data = pack.read_bytes()
+        pack.chmod(0o600)
+        pack.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        self.assertIn("git fsck failed", self.audit(plan["standby_sha256"], *accept, rc=1).stderr)
+        for file in pack.parent.iterdir():
+            file.unlink()
+        subprocess.run(["git", "-C", self.dst, "unpack-objects", "-q"], input=data, check=True)
+        self.audit(plan["standby_sha256"], *accept)
+        (self.dst / "objects" / blob[:2] / blob[2:]).unlink()
+        self.assertIn("git fsck failed", self.audit(plan["standby_sha256"], *accept, rc=1).stderr)
+
+    def test_a_second_problem_in_an_accepted_commit_is_found(self):
+        # Git reports only the first problem in a commit.
+        rows = ["tree " + git(self.src, "rev-parse", "main^{tree}"), "author Old Tool <old@example.invalid> 1300000000 +051800"]
+        for last, problem, status in (
+            ("committer Old Tool <old@example.invalid 1300000000 +0000", "badEmail", 0),
+            ("encoding latin1", "missingCommitter", 1),
+        ):
+            with self.subTest(problem=problem):
+                tip = store(self.src, "commit", "\n".join([*rows, last, "", "imported", ""]).encode())
+                git(self.src, "branch", "-f", "imported", tip)
+                p = self.call("plan", self.src, self.dst, "--accept-object", tip, rc=status)
+                self.assertIn("accepted commit %s with badTimezone" % tip, p.stderr)
+                if status:
+                    self.assertIn("commit %s %s (cannot be accepted)" % (tip, problem), p.stderr)
+                    self.assertEqual(p.stdout, "")
+                else:
+                    self.assertIn("accepted commit %s with %s" % (tip, problem), p.stderr)
+
+    def slow_git(self, step, seconds):
+        """Put a git first in PATH that announces one step and waits before it runs."""
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        script = tools / "git"
+        script.write_text(
+            '#!/bin/sh\ncase "$*" in %s) echo $$ >"%s/waiting"; sleep %s ;; esac\nexec "%s" "$@"\n'
+            % (step, self.root, seconds, shutil.which("git"))
+        )
+        script.chmod(0o755)
+        tmp = self.root / "tmp"
+        tmp.mkdir(exist_ok=True)
+        return dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], TMPDIR=str(tmp))
+
+    def stop(self, args, signum, step, seconds=30, reader=True):
+        waiting = self.root / "waiting"
+        with subprocess.Popen(
+            [str(TOOL), *map(str, args)], stderr=subprocess.PIPE, env=self.slow_git(step, seconds)
+        ) as p:
+            limit = time.monotonic() + 15
+            while not waiting.exists() or not waiting.read_text().strip():
+                self.assertLess(time.monotonic(), limit, "the step did not start")
+                time.sleep(0.01)
+            child = int(waiting.read_text())
+            waiting.unlink()
+            if not reader:
+                p.stderr.close()
+            p.send_signal(signum)
+            p.send_signal(signal.SIGTERM)  # a second signal must not interrupt the cleanup
+            self.assertIn(p.wait(timeout=10), (-signum, -signal.SIGTERM))
+            errors = p.stderr.read() if reader else None
+        if reader:
+            self.assertIn(b"stopped by a signal", errors)
+            self.assertNotIn(b"Traceback", errors)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        self.assertEqual(list(self.root.glob(".gitduet-*")), [])
+
+    def test_stop_signals_end_git_and_remove_the_private_copy(self):
+        plan = self.plan()
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum):
+                self.stop(["apply", self.src, self.dst, "--approve", plan["approval"]], signum, "*objects.git*fsck*")
+                self.assertEqual(self.refs(), "")
+                self.stop(["bundle", self.src, "--out", self.bundle], signum, "*bundle\\ create*")
+                self.assertFalse(self.bundle.exists())
+        # The terminal is gone after SIGHUP, so the message cannot be written.
+        self.stop(["plan", self.src, self.dst], signal.SIGHUP, "*objects.git*fsck*", reader=False)
+        self.apply(plan)
+
+    def test_a_signal_waits_for_a_write_to_the_standby(self):
+        plan = self.plan()
+        args = ["apply", self.src, self.dst, "--approve", plan["approval"]]
+        self.stop(args, signal.SIGTERM, "*Standby*fetch*", 1)
+        self.assertEqual(self.refs(), "")
+        self.assertEqual(list((self.dst / "objects").rglob("tmp_*")), [])
+        self.stop(args, signal.SIGTERM, "*update-ref*", 1)
+        self.call("verify", self.src, self.dst)
+        self.assertEqual(list(self.dst.rglob("*.lock")), [])
+
+    def test_a_signal_ignored_by_the_caller_stays_ignored(self):
+        code = (
+            "import os, runpy, signal, sys\n"
+            "m = runpy.run_path(sys.argv[1])\n"
+            "g = m['main'].__globals__\n"
+            "g['perform'] = lambda args: [os.kill(os.getpid(), x) for x in m['STOP_SIGNALS']] and 0\n"
+            "sys.argv = sys.argv[1:]\n"
+            "sys.exit(m['main']())\n"
+        )
+
+        def ignore():
+            for name in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(name, signal.SIG_IGN)
+
+        call = [sys.executable, "-c", code, str(TOOL), "plan", "x", "y"]
+        p = subprocess.run(call, capture_output=True, preexec_fn=ignore, timeout=8)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+
+    def test_a_copy_left_by_a_killed_run_is_reported_and_kept(self):
+        old = self.root / ".gitduet-old"
+        old.mkdir()
+        (old / "refs.bundle").write_bytes(b"partial")
+        (self.root / ".gitduet-running").mkdir()
+        os.utime(old, (time.time() - 90000,) * 2)
+        error = self.call("bundle", self.src, "--out", self.bundle).stderr
+        self.assertIn("unfinished copies older than one day beside --out: 1,", error)
+        self.assertIn(".gitduet-old", error)
+        self.assertNotIn("running", error)
+        self.assertEqual((old / "refs.bundle").read_bytes(), b"partial")
