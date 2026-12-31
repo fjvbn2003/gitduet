@@ -103,11 +103,22 @@ One ref transaction gives the old value a second name and moves the ref.
 replace refs/heads/topic standby e52d5fc98078… source 4d8f45473568… old value kept as refs/gitduet/kept/heads/topic/e52d5fc98078
 ```
 
-The old commits stay on B and survive `git gc`. List them with
-`git for-each-ref refs/gitduet/kept`. `check`, `verify`, `audit` and `bundle`
-do not include these names, so a bundle does not carry the old commits. The
-option is refused for a ref that is not blocked by a rewrite. No command
-removes a kept name.
+The old value survives `git gc` on B. Run `git -C "$standby" for-each-ref refs/gitduet/kept`
+to list the saved names. Gitduet never removes them. Only a ref blocked by a rewrite
+can be replaced.
+
+**Will the old commit survive a restore?** We bundled B after replacing a branch,
+then restored the bundle into an empty repository [twice](tests/test_mirror.py).
+
+| What still points to the old commit on B? | Saved name in the restore | Old commit in the restored history | `audit` |
+| --- | --- | --- | --- |
+| Only `refs/gitduet/kept/…` | Absent | Absent | Passed |
+| The saved name and a tag called `save` | Absent | Present through `save` | Passed |
+
+`check`, `verify`, `audit` and `bundle` cover branches and tags. The bundle includes the
+[objects reachable from those refs](https://git-scm.com/docs/git-bundle#_object_prerequisites).
+If you need the old history, preserve it separately before retiring B. Check the
+original commit ID in a fresh restore.
 
 A branch that moved back to an older commit gives the same message. That can
 mean that A was restored from an old backup. Do not use `--replace` then,

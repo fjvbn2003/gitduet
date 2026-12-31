@@ -176,6 +176,32 @@ class Mirror(unittest.TestCase):
         self.assertEqual(git(self.dst, "rev-parse", "main", kept), "\n".join([new, lost]))
         self.assertEqual(len(git(self.dst, "for-each-ref", "refs/gitduet").splitlines()), 2)
 
+    def test_bundle_omits_the_kept_name_but_a_tag_can_still_carry_the_commit(self):
+        git(self.src, "checkout", "-qb", "review")
+        old = commit(self.src, "first review")
+        self.apply()
+        git(self.src, "checkout", "-q", "main")
+        git(self.src, "checkout", "-qB", "review")
+        commit(self.src, "second review")
+        name = "refs/heads/review"
+        self.replace(name)
+        kept = "refs/gitduet/kept/heads/review/" + old[:12]
+        for tag in (False, True):
+            with self.subTest(tag=tag):
+                if tag:
+                    git(self.src, "tag", "save", old)
+                    self.apply()
+                self.assertEqual(git(self.dst, "rev-parse", kept), old)
+                bundle = self.root / ("tag.bundle" if tag else "branch.bundle")
+                copy = self.root / ("tag.git" if tag else "branch.git")
+                self.call("bundle", self.dst, "--out", bundle)
+                git(self.root, "init", "-q", "-b", "main", "--bare", copy)
+                plan = json.loads(self.call("plan", bundle, copy, "--json").stdout)
+                self.call("apply", bundle, copy, "--approve", plan["approval"])
+                self.call("audit", copy, "--expect-sha256", self.plan()["standby_sha256"])
+                self.assertEqual(git(copy, "for-each-ref", "refs/gitduet/kept"), "")
+                self.assertEqual(old in git(copy, "rev-list", "--all").splitlines(), tag)
+
     def test_replace_keeps_the_annotated_tag_object(self):
         self.apply()
         old = git(self.dst, "rev-parse", "v1")

@@ -90,10 +90,20 @@ bin/gitduet apply "$source_url" "$standby" --replace refs/heads/topic --approve 
 replace refs/heads/topic standby e52d5fc98078… source 4d8f45473568… old value kept as refs/gitduet/kept/heads/topic/e52d5fc98078
 ```
 
-기존 커밋은 B에 남고 `git gc`를 실행해도 지워지지 않습니다. `git for-each-ref refs/gitduet/kept`로
-목록을 볼 수 있습니다. `check`, `verify`, `audit`, `bundle`은 이 이름을 다루지 않으므로 번들에는
-기존 커밋이 들어가지 않습니다. 이력이 바뀌어 막힌 참조가 아니면 이 옵션을 거부합니다.
-보관한 이름을 지우는 명령은 없습니다.
+B에서 `git gc`를 실행해도 기존 값은 남습니다. `git -C "$standby" for-each-ref refs/gitduet/kept`로
+보관한 이름을 확인하세요. Gitduet은 이 이름을 지우지 않습니다. 이력이 바뀌어 막힌 참조만 교체할 수 있습니다.
+
+**번들을 풀면 예전 커밋도 돌아올까요?** B에서 브랜치를 교체한 뒤 번들을 만들어
+[빈 저장소에 두 번 복원했습니다](tests/test_mirror.py).
+
+| B에서 예전 커밋을 가리키는 이름 | 복원본에 보관용 이름이 있나? | 복원한 이력에서 예전 커밋을 찾을 수 있나? | `audit` |
+| --- | --- | --- | --- |
+| `refs/gitduet/kept/…` 하나 | 없음 | 없음 | 통과 |
+| 보관용 이름과 `save` 태그 | 없음 | `save` 태그에서 찾음 | 통과 |
+
+`check`, `verify`, `audit`, `bundle`의 대상은 브랜치와 태그입니다. 번들에는
+[브랜치나 태그에서 따라갈 수 있는 객체](https://git-scm.com/docs/git-bundle#_object_prerequisites)가 들어갑니다.
+예전 이력까지 필요하다면 B를 폐기하기 전에 따로 보존하고, 새로 복원한 곳에서 원래 커밋 ID를 확인하세요.
 
 브랜치가 이전 커밋으로 되돌아갔을 때도 같은 메시지가 나옵니다. A를 오래된 백업에서 복원한 경우일 수 있습니다.
 이때는 B에 더 새로운 커밋이 있을 수 있으므로 `--replace`를 사용하지 마세요.
